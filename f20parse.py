@@ -24,10 +24,18 @@ SUMMARY_RE = re.compile(r"total|postal|evm|grand|votes?\s+polled|proxy|tender", 
 TAILS_NOTA_IN = [("valid", "rejected", "total", "tendered"), ("valid", "rejected", "total")]
 
 
+TAIL_NOTA_TWICE = ("nota0", "valid", "rejected", "nota", "total", "tendered")   # Punjab: NOTA also right after the candidates
+
+
 def split_row(nums, k=None):
     """nums: ints after the polling-station id(s). -> (votes, tail dict) when a tail layout makes the checksums hold.
     Last resort: NOTA printed as the last candidate row/column (Haryana LS), so valid + rejected = total."""
     best = _split(nums, k)
+    if best is None and len(nums) >= 8:
+        votes, d = nums[:-6], dict(zip(TAIL_NOTA_TWICE, nums[-6:]))
+        if ((k is None or len(votes) == k) and d["nota0"] == d["nota"] and sum(votes) == d["valid"]
+                and d["valid"] + d["rejected"] + d["nota"] == d["total"]):
+            return votes, {x: v for x, v in d.items() if x != "nota0"} | {"nota_twice": True}
     if best is None:
         for tail in TAILS_NOTA_IN:
             t = len(tail)
