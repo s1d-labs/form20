@@ -267,6 +267,7 @@ def page_rows(g, k=None):
             keep.append(c)
     info["cols"] = len(cols)
     info["num_cols"] = len(keep)
+    info["header_names"] = header_names(g, ys, bands, [cols[c] for c in keep])
     rows = []
     for r, (y0, y1) in enumerate(bands):
         cells = [grid_txt[r][c] for c in keep]
@@ -291,6 +292,27 @@ def page_rows(g, k=None):
         row["min_conf"] = round(min(c for _, c in cells if _), 3) if any(t for t, _ in cells) else None
         rows.append(row)
     return rows, info
+
+
+def header_names(g, ys, bands, cols):
+    """Text above the first data row, per numeric column (candidate names are there). Tesseract, English."""
+    if not bands:
+        return []
+    y_first = bands[0][0]
+    above = [y for y in ys if y < y_first - 10]
+    y_top = above[-2] if len(above) >= 2 else max(0, y_first - 6 * (bands[0][1] - bands[0][0]))
+    out = []
+    for x0, x1 in cols:
+        crop = g[y_top + 3:y_first - 3, x0 + 3:x1 - 3]
+        if crop.size == 0 or crop.shape[0] < 10:
+            out.append("")
+            continue
+        try:
+            t = pytesseract.image_to_string(crop, config="--psm 6")
+        except Exception:                                         # noqa: BLE001
+            t = ""
+        out.append(" ".join(t.split())[:80])
+    return out
 
 
 def ocr_pdf(path, max_pages=400):
@@ -319,6 +341,10 @@ def ocr_pdf(path, max_pages=400):
         for r in rows:
             r["page"] = pno
         good = [r for r in rows if "votes" in r and (cur["k"] is None or len(r["votes"]) == cur["k"])]
+        hn = info.get("header_names") or []
+        if not cur["candidates"] and good and hn and cur["k"]:
+            lead = len(good[0]["ids"])
+            cur["candidates"] = hn[lead:lead + cur["k"]]
         # a row whose ids are not a station number but the sums hold is a summary row (Total EVM / Postal / Total)
         for r in good:
             if r["ids"] and r["ids"][0] in ("0",) and len(r["ids"]) == 1:
