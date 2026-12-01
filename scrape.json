@@ -21,6 +21,10 @@
     "tabulate3": [
       "python",
       "tabulate.py"
+    ],
+    "tabulate4": [
+      "python",
+      "tabulate.py"
     ]
   }
 }
