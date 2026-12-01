@@ -210,14 +210,45 @@ def read_cells(crops):
         p = e / e.sum(-1, keepdims=True)
         for j, i in enumerate(idx):
             seq = p[j].argmax(-1)
-            s, prev, confs = [], 0, []
+            s, prev, confs, steps = [], 0, [], []
             for t, kk in enumerate(seq):
                 if kk != prev and kk != 0:
                     s.append(chars[kk - 1])
                     confs.append(p[j, t, kk])
+                    steps.append(t)
                 prev = kk
-            out[i] = ("".join(s), float(min(confs)) if confs else 1.0)
+            text = "".join(s)
+            alts = alternatives(text, confs, steps, p[j], chars)
+            out[i] = (text, float(min(confs)) if confs else 1.0, alts)
     return out
+
+
+def alternatives(text, confs, steps, probs, chars, max_alts=6):
+    """Other plausible readings of one cell: second-best character at the least sure positions, a doubled digit collapsed,
+    a character dropped or added where the model hesitated. Used only to repair rows whose checksums fail."""
+    alts = []
+    order = sorted(range(len(text)), key=lambda q: confs[q])[:2]
+    for q in order:
+        t = steps[q]
+        ranked = np.argsort(-probs[t])
+        for kk in ranked[:3]:
+            if kk == 0:
+                alts.append(text[:q] + text[q + 1:])
+                continue
+            c = chars[kk - 1]
+            if c != text[q]:
+                alts.append(text[:q] + c + text[q + 1:])
+    for q in range(len(text) - 1):
+        if text[q] == text[q + 1]:
+            alts.append(text[:q] + text[q + 1:])
+    for q in range(len(text)):
+        alts.append(text[:q] + text[q] + text[q:])          # a doubled digit the model collapsed
+    seen, out = {text}, []
+    for a in alts:
+        if a and a not in seen and re.fullmatch(r"\d{1,7}", a):
+            seen.add(a)
+            out.append(a)
+    return out[:max_alts]
 
 
 def ink(crop):
@@ -255,7 +286,7 @@ def page_rows(g, k=None):
                 crops.append(cr)
                 where.append((r, c))
     reads = read_cells(crops)
-    grid_txt = [[("", 1.0)] * len(cols) for _ in bands]
+    grid_txt = [[("", 1.0, [])] * len(cols) for _ in bands]
     for (r, c), rd in zip(where, reads):
         grid_txt[r][c] = rd
     # numeric columns: most non-empty cells read as confident numbers
@@ -271,11 +302,17 @@ def page_rows(g, k=None):
     rows = []
     for r, (y0, y1) in enumerate(bands):
         cells = [grid_txt[r][c] for c in keep]
-        vals = [t for t, _ in cells]
+        vals = [t for t, _, _ in cells]
         if sum(1 for v in vals if v) < max(5, len(keep) // 2):
             continue
         row = fit_row(vals, k)
         if row is None:
+            row = repair(cells, k)
+            if row is not None:
+                row["flags"] = ["alt_read"]
+                row["y"] = y0
+                rows.append(row)
+                continue
             fixed = fix_one(vals, k)
             if fixed:
                 lowc = min(range(len(cells)), key=lambda i: cells[i][1])
@@ -286,10 +323,10 @@ def page_rows(g, k=None):
             labs = [lbl for lbl in vals]
             if not re.fullmatch(r"\d", "".join(labs)[:1] or "x"):
                 pass
-            rows.append({"raw": vals, "conf": [round(c, 3) for _, c in cells], "flags": ["checksum"], "y": y0})
+            rows.append({"raw": vals, "conf": [round(c, 3) for _, c, _ in cells], "flags": ["checksum"], "y": y0})
             continue
         row["y"] = y0
-        row["min_conf"] = round(min(c for _, c in cells if _), 3) if any(t for t, _ in cells) else None
+        row["min_conf"] = round(min(c for t, c, _ in cells if t), 3) if any(t for t, _, _ in cells) else None
         rows.append(row)
     return rows, info
 
@@ -313,6 +350,37 @@ def header_names(g, ys, bands, cols):
             t = ""
         out.append(" ".join(t.split())[:80])
     return out
+
+
+def repair(cells, k=None, max_try=4000):
+    """Row whose checksums fail: try the alternatives of the least sure cells (one cell, then two) and keep the first combination
+    that satisfies both Form 20 checksums. The two sums make a wrong repair unlikely; the AC column check tests it again."""
+    vals = [t for t, _, _ in cells]
+    cand = sorted([i for i, (t, c, a) in enumerate(cells) if a], key=lambda i: cells[i][1])[:6]
+    tried = 0
+    for i in cand:
+        for a in cells[i][2]:
+            v = vals[:i] + [a] + vals[i + 1:]
+            tried += 1
+            r = fit_row(v, k)
+            if r:
+                r["alt_cells"] = [i]
+                return r
+    for x in range(len(cand)):
+        for y in range(x + 1, len(cand)):
+            i, j = cand[x], cand[y]
+            for a in cells[i][2]:
+                for b in cells[j][2]:
+                    v = list(vals)
+                    v[i], v[j] = a, b
+                    tried += 1
+                    if tried > max_try:
+                        return None
+                    r = fit_row(v, k)
+                    if r:
+                        r["alt_cells"] = [i, j]
+                        return r
+    return None
 
 
 def ocr_pdf(path, max_pages=400):

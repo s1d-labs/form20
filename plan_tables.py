@@ -10,7 +10,7 @@ import subprocess
 import sys
 import zlib
 
-FIELDS = ("path", "ext", "source", "state", "election", "part", "url", "text", "row", "text_digits", "pages", "sha256")
+FIELDS = ("key", "path", "ext", "source", "state", "election", "part", "url", "text", "row", "text_digits", "pages", "sha256")
 
 
 def psql(sql, *args):

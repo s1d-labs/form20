@@ -75,7 +75,9 @@ def main():
             meta = item["payload"]
             t0 = time.time()
             try:
-                url = hub.read_urls(meta.get("project") or FILES, [meta["path"]])[meta["path"]]
+                proj = meta.get("project") or FILES
+                key = meta.get("key") or f"{proj}/{meta['path']}"
+                url = hub.read_urls(proj, [key])[key]
                 with tempfile.TemporaryDirectory() as d:
                     f = os.path.join(d, "f." + meta["ext"])
                     for attempt in range(4):
