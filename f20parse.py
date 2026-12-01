@@ -21,8 +21,25 @@ KIND_RE = re.compile(r"ELECTION\s+TO\s+THE\s+(HOUSE\s+OF\s+(THE\s+)?PEOPLE|HOUSE
 SUMMARY_RE = re.compile(r"total|postal|evm|grand|votes?\s+polled|proxy|tender", re.I)
 
 
+TAILS_NOTA_IN = [("valid", "rejected", "total", "tendered"), ("valid", "rejected", "total")]
+
+
 def split_row(nums, k=None):
-    """nums: ints after the polling-station id(s). -> (votes, tail dict) when a tail layout makes the checksums hold."""
+    """nums: ints after the polling-station id(s). -> (votes, tail dict) when a tail layout makes the checksums hold.
+    Last resort: NOTA printed as the last candidate row/column (Haryana LS), so valid + rejected = total."""
+    best = _split(nums, k)
+    if best is None:
+        for tail in TAILS_NOTA_IN:
+            t = len(tail)
+            if len(nums) < t + 2:
+                continue
+            votes, d = nums[:-t], dict(zip(tail, nums[-t:]))
+            if (k is None or len(votes) == k) and sum(votes) == d["valid"] and d["valid"] + d["rejected"] == d["total"]:
+                return votes, {**d, "nota": None, "nota_in_votes": True}
+    return best
+
+
+def _split(nums, k=None):
     best = None
     for tail in TAILS:
         t = len(tail)
@@ -52,12 +69,26 @@ def parse_numeric_line(tokens, k=None):
         if len(toks) <= lead + 3:
             break
         ids, rest = toks[:lead], toks[lead:]
-        if not all(PSNUM.match(x) for x in ids) or not all(NUM.match(x) for x in rest):
+        if not all(PSNUM.match(x) for x in ids):
             continue
-        sp = split_row([int(x) for x in rest], k)
-        if sp:
-            votes, d = sp
-            return {"ids": ids, "votes": votes, **d}
+        name = []
+        if not all(NUM.match(x) for x in rest):
+            # a polling-station name between the ids and the numbers (Tamil Nadu, Nagaland layouts)
+            j = max(i for i, x in enumerate(rest) if not NUM.match(x))
+            name, rest = rest[:j + 1], rest[j + 1:]
+            if len(rest) < 4 or not NUM.match(rest[0] if rest else "x"):
+                continue
+        nums = [int(x) for x in rest]
+        for extra in ((0, 1, 2) if name or k else (0,)):  # an electors column (or a number ending the name) before the votes
+            sp = split_row(nums[extra:], k)
+            if sp:
+                votes, d = sp
+                row = {"ids": ids, "votes": votes, **d}
+                if name:
+                    row["ps_name"] = " ".join(name)
+                if extra:
+                    row["electors"] = nums[0]
+                return row
     return None
 
 
@@ -102,9 +133,13 @@ def candidate_names(lines, first_row_idx, vote_xs):
     return [" ".join(t for _, _, t in sorted(c)) for c in cols]
 
 
+AC_RE2 = re.compile(r"Name\s+of\s+the\s+Assembly\s+Constituency\s*[:.]\s*(\d{1,3})\s*[.\-–]\s*([^\n]+)", re.I)
+ELECTORS_RE2 = re.compile(r"Total\s+No\.?\s*of\s+Electors[^\n:]*:\s*(\d[\d,]{2,})", re.I)
+
+
 def page_text_meta(text):
-    m = AC_RE.search(text)
-    e = ELECTORS_RE.search(text)
+    m = AC_RE.search(text) or AC_RE2.search(text)
+    e = ELECTORS_RE.search(text) or ELECTORS_RE2.search(text)
     p = PC_RE.search(text)
     k = KIND_RE.search(text)
     return {"ac_no": int(m.group(1)) if m else None, "ac_name": m.group(2).strip(" .") if m else None,
@@ -289,6 +324,13 @@ def column_check(t):
             break
     if evm is None:                          # no labelled EVM row: a summary row whose valid equals the rows' valid sum
         evm = next((s for s in t.get("summary", []) if s.get("votes") and len(s["votes"]) == k and s.get("valid") == valid), None)
+    if evm is None:                          # EVM = total polled - postal, when both rows were read
+        sm = [s for s in t.get("summary", []) if s.get("votes") and len(s["votes"]) == k]
+        tot = next((s for s in sm if re.search(r"total\s+votes\s+polled|votes\s+polled", s.get("label") or "", re.I)), None)
+        post = next((s for s in sm if re.search(r"postal", s.get("label") or "", re.I)), None)
+        if tot and post:
+            evm = {"votes": [a - b for a, b in zip(tot["votes"], post["votes"])], "valid": tot["valid"] - post["valid"],
+                   "label": "derived: total - postal"}
     if evm is None:
         return {"evm_row": False, "match": None, "rows_valid": valid}
     diff = [a - b for a, b in zip(sums, evm["votes"])]

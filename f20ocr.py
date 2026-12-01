@@ -77,24 +77,30 @@ def upright_rot(g):
     return u, 0
 
 
+def osd(g):
+    """(rotation to apply clockwise, confidence) from Tesseract OSD, or (None, 0)."""
+    try:
+        o = pytesseract.image_to_osd(cv2.resize(g, None, fx=0.5, fy=0.5), config="--psm 0 -c min_characters_to_try=10")
+        return int(re.search(r"Rotate:\s+(\d+)", o).group(1)), float(re.search(r"Orientation confidence:\s+([\d.]+)", o).group(1))
+    except Exception:                                             # noqa: BLE001
+        return None, 0.0
+
+
 def upright(g):
-    """Rotate by 0/90/180/270 so rows are horizontal and text reads left to right."""
+    """Rotate by 0/90/180/270 so the text reads left to right. Tesseract OSD first (it reads the printed headings);
+    when it is unsure, the table lines decide (rows of an ENCORE sheet run along the long side)."""
+    rot, conf = osd(g)
+    if rot is not None and conf >= 2.0:
+        return apply_rot(g, rot)
     b = binarize(cv2.resize(g, None, fx=0.5, fy=0.5))
     hor, ver = line_masks(b)
     hl = len(peaks(hor.sum(1), 0.25, 3))
     vl = len(peaks(ver.sum(0), 0.25, 3))
-    if vl > hl * 1.3:                          # rows run vertically: turn 90 degrees
+    if vl > hl * 1.3:
         g = cv2.rotate(g, cv2.ROTATE_90_CLOCKWISE)
-    try:
-        osd = pytesseract.image_to_osd(cv2.resize(g, None, fx=0.5, fy=0.5), config="--psm 0 -c min_characters_to_try=10")
-        rot = int(re.search(r"Rotate:\s+(\d+)", osd).group(1))
-        conf = float(re.search(r"Orientation confidence:\s+([\d.]+)", osd).group(1))
-    except Exception:                          # noqa: BLE001  OSD fails on sparse pages; keep as is
-        rot, conf = 0, 0.0
-    if rot == 180 and conf > 1.0:
-        g = cv2.rotate(g, cv2.ROTATE_180)
-    elif rot in (90, 270) and conf > 3.0:
-        g = cv2.rotate(g, cv2.ROTATE_90_CLOCKWISE if rot == 90 else cv2.ROTATE_90_COUNTERCLOCKWISE)
+        rot2, conf2 = osd(g)
+        if rot2 == 180 and conf2 > 1.0:
+            g = cv2.rotate(g, cv2.ROTATE_180)
     return g
 
 
@@ -314,8 +320,9 @@ def tight(c, margin=5):
     return c[y0:y1, x0:x1]
 
 
-def page_rows(g, k=None):
-    """Upright grey page -> (rows, info). Grid cells read by the CRNN; rows checked with the Form 20 checksums."""
+def page_rows(g, k=None, transpose=False):
+    """Upright grey page -> (rows, info). Grid cells read by the CRNN; rows checked with the Form 20 checksums.
+    transpose=True: polling stations run as columns, candidates as rows (Haryana LS 2024 layout)."""
     g, ang = deskew(g)
     b, hor, ver, ys, xs = grid(g)
     info = {"h_lines": len(ys), "v_lines": len(xs), "skew": round(ang, 2)}
@@ -345,6 +352,10 @@ def page_rows(g, k=None):
     grid_txt = [[("", 1.0, [])] * len(cols) for _ in bands]
     for (r, c), rd in zip(where, reads):
         grid_txt[r][c] = rd
+    if transpose:                                               # columns become rows
+        grid_txt = [list(x) for x in zip(*grid_txt)]
+        bands, cols = [(x0, x1) for x0, x1 in cols], [(y0, y1) for y0, y1 in bands]
+        tall = set()
     # numeric columns: most non-empty cells read as confident numbers
     keep = []
     for c in range(len(cols)):
@@ -354,7 +365,7 @@ def page_rows(g, k=None):
             keep.append(c)
     info["cols"] = len(cols)
     info["num_cols"] = len(keep)
-    info["header_names"] = header_names(g, ys, bands, [cols[c] for c in keep])
+    info["header_names"] = [] if transpose else header_names(g, ys, bands, [cols[c] for c in keep])
     rows = []
     for r, (y0, y1) in enumerate(bands):
         cells = [grid_txt[r][c] for c in keep]
@@ -454,6 +465,25 @@ def repair(cells, k=None, max_try=4000, pairs=True):
     return None
 
 
+def choose_layout(raw):
+    """(rotation, transpose) with the most rows that pass the checksums on this page; (None, False) when nothing passes
+    (a cover page: decide on the next page)."""
+    best, pick = 0, (None, False)
+    for rot in (0, 90, 270, 180):
+        g = apply_rot(raw, rot)
+        for tr in (False, True):
+            try:
+                rows, _ = page_rows(g, None, transpose=tr)
+            except Exception:                                   # noqa: BLE001
+                continue
+            n = sum(1 for r in rows if "votes" in r and "summary" not in (r.get("flags") or []))
+            if n > best:
+                best, pick = n, (rot, tr)
+        if best >= 8 and rot == 0:                              # the page as rendered already reads well
+            break
+    return pick
+
+
 def ocr_pdf(path, max_pages=400):
     """Scanned Form 20 PDF -> AC tables (same shape as f20parse.parse_pdf_text). AC number per page from a header OCR."""
     import pytesseract as pt
@@ -461,12 +491,12 @@ def ocr_pdf(path, max_pages=400):
 
     tables, cur = [], None
     rot = None
+    tr = False
     for pno in range(1, min(n_pages(path), max_pages) + 1):
         raw = render(path, pno, dpi=DPI)
-        if rot is None or pno % 5 == 0:                         # orientation: page 1, then re-checked every 5th page
-            g, rot = upright_rot(raw)
-        else:
-            g = apply_rot(raw, rot)
+        if rot is None:                                         # layout: the rotation and reading that check out best
+            rot, tr = choose_layout(raw)
+        g = apply_rot(raw, rot or 0)
         hdr = g[: g.shape[0] // 4]
         try:
             txt = pt.image_to_string(hdr, config="--psm 6")
@@ -477,7 +507,7 @@ def ocr_pdf(path, max_pages=400):
             if cur:
                 tables.append(cur)
             cur = {**meta, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None, "ocr": []}
-        rows, info = page_rows(g, cur["k"])
+        rows, info = page_rows(g, cur["k"], transpose=tr)
         if cur["k"] is None:
             ks = [len(r["votes"]) for r in rows if "votes" in r]
             if ks:
@@ -516,6 +546,8 @@ def fit_row(vals, k=None):
         ids = toks[:lead]
         if not all(PSNUM.match(x or "") for x in ids):
             continue
+        if not all(re.fullmatch(r"\d*", x or "") for x in toks[lead:]):
+            continue
         rest = [int(x) if x else 0 for x in toks[lead:]]
         while rest and rest[-1] == 0 and len(rest) > 4 and not toks[-1]:
             rest = rest[:-1]
@@ -531,6 +563,8 @@ def fix_one(vals, k=None):
     for lead in (1, 2):
         ids = vals[:lead]
         if not all(PSNUM.match(x or "") for x in ids):
+            continue
+        if not all(re.fullmatch(r"\d*", x or "") for x in vals[lead:]):
             continue
         rest = [int(x) if x else 0 for x in vals[lead:]]
         for tail in (("valid", "rejected", "nota", "total", "tendered"), ("valid", "nota", "total", "tendered"),
