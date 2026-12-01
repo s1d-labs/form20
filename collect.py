@@ -80,13 +80,13 @@ class Fetcher:
         return r
 
     def get(self, url, headers=None):
-        r = self.req("GET", url, headers=headers)
+        r = self.req("GET", url, headers=headers, timeout=(15, 60), tries=2)   # index pages: do not hang on a slow site
         if r is not None and "html" in r.headers.get("content-type", "html"):
             net.text_of(r)
         return r
 
     def post(self, url, data):
-        r = self.req("POST", url, data=data)
+        r = self.req("POST", url, data=data, timeout=(15, 90), tries=2)
         if r is not None and "html" in r.headers.get("content-type", "html"):
             net.text_of(r)
         return r
