@@ -247,8 +247,34 @@ def parse_xls(path):
     return out
 
 
+def column_check(t):
+    """Compare per-candidate sums of the station rows with the sheet's own 'Total EVM votes' row (independent of the row
+    checksums: a misread that still satisfies its row sums shows up here). -> {"evm_row": bool, "match": bool, "diff": [...]}"""
+    rows = [r for r in t["rows"] if "votes" in r]
+    if not rows:
+        return None
+    k = max(len(r["votes"]) for r in rows)
+    sums = [sum(r["votes"][j] for r in rows if len(r["votes"]) == k) for j in range(k)]
+    valid = sum(r["valid"] for r in rows if len(r["votes"]) == k)
+    evm = None
+    for s in t.get("summary", []):
+        if s.get("votes") and len(s["votes"]) == k and re.search(r"evm", s.get("label") or "", re.I):
+            evm = s
+            break
+    if evm is None:                          # no labelled EVM row: a summary row whose valid equals the rows' valid sum
+        evm = next((s for s in t.get("summary", []) if s.get("votes") and len(s["votes"]) == k and s.get("valid") == valid), None)
+    if evm is None:
+        return {"evm_row": False, "match": None, "rows_valid": valid}
+    diff = [a - b for a, b in zip(sums, evm["votes"])]
+    return {"evm_row": True, "match": not any(diff) and valid == evm.get("valid"), "diff": diff, "rows_valid": valid,
+            "evm_valid": evm.get("valid")}
+
+
 def quality(t):
     """Per-table quality numbers."""
     rows = t["rows"]
-    return {"rows": len(rows), "k": t.get("k"), "bad_lines": t.get("bad_lines", 0), "candidates_named": sum(1 for c in t.get("candidates", []) if c),
-            "valid_sum": sum(r["valid"] for r in rows)}
+    ok = [r for r in rows if "votes" in r]
+    return {"rows": len(rows), "rows_ok": len(ok), "k": t.get("k"), "bad_lines": t.get("bad_lines", 0),
+            "candidates_named": sum(1 for c in t.get("candidates", []) if c), "valid_sum": sum(r["valid"] for r in ok),
+            "flags": {f: sum(1 for r in rows if f in (r.get("flags") or [])) for f in ("reread", "fixed_by_sum", "checksum")},
+            "column_check": column_check(t)}
