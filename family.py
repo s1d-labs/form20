@@ -10,6 +10,7 @@ FAMILY = json.loads((Path(__file__).parent / "scrape.json").read_text())["family
 # small single-file sources first, so a check run (`scrape-check --items 2`) is quick
 FIRST = ["mz-ls2024-p2", "tr-ls2024-p2"]
 ORDER = FIRST + [s["id"] for s in SOURCES if s["id"] not in FIRST]
+DIRECT = ["up-ls2024", "up-ae2022", "an-ls2024"]
 
 PROJECTS = [
     {
@@ -22,6 +23,17 @@ PROJECTS = [
         "threads": 1, "delay_ms": 1500, "max_workers": 12,
         "unit_label": "source", "record_label": "file",
         "items": [{"key": sid, "payload": {"source": sid}} for sid in ORDER],
+    },
+    {
+        # sources whose sites did not answer through the Indian proxies: try GitHub's runners directly
+        "name": f"{FAMILY}-files-direct",
+        "title": "Form 20 files, sources fetched without the proxy (sites that refuse the proxy IPs)",
+        "task": "collect",
+        "target": "ceo-sites-direct",
+        "env": {},
+        "threads": 1, "delay_ms": 1500, "max_workers": 4,
+        "unit_label": "source", "record_label": "file",
+        "items": [{"key": sid, "payload": {"source": sid}} for sid in DIRECT],
     },
     {
         "name": f"{FAMILY}-tables",

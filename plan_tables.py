@@ -22,7 +22,8 @@ def main():
     dry = "--dry-run" in sys.argv
     text_only = "--text-only" in sys.argv
     srcs = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "--source"]
-    rows = psql("SELECT json_build_object('rid', record_id, 'd', data)::text FROM records WHERE project = 'form20-files'")
+    rows = psql("SELECT json_build_object('rid', record_id, 'project', project, 'd', data)::text FROM records "
+                "WHERE project IN ('form20-files', 'form20-files-direct')")
     items, seen = [], set()
     for line in rows.splitlines():
         r = json.loads(line)
@@ -35,7 +36,7 @@ def main():
         if dup in seen:
             continue
         seen.add(dup)
-        items.append({"key": r["rid"], "payload": {"rid": r["rid"], **{k: d.get(k) for k in FIELDS}}})
+        items.append({"key": r["rid"], "payload": {"rid": r["rid"], "project": r["project"], **{k: d.get(k) for k in FIELDS}}})
     print(len(items), "items")
     if dry:
         return

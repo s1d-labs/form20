@@ -219,6 +219,8 @@ def discover_links(get, src, log):
         seen_pages.add(p)
         level.append((p, r.text))
         take(p, r.text)
+    if not seen_pages:
+        raise RuntimeError("no index page answered: " + "; ".join(str(x) for x in pages)[:200])
     for step in src.get("follow", []):
         nxt = []
         for base, h in level:
