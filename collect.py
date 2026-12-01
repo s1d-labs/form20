@@ -22,6 +22,9 @@ import net
 from sources import BY_ID, discover
 
 PROJECT = os.environ.get("SCRAPE_POOL_PROJECT", "")
+# the proxy is for the CEO sites; bucket uploads (signed B2 links) go direct
+os.environ["NO_PROXY"] = ",".join(x for x in [os.environ.get("NO_PROXY", ""), "backblazeb2.com", "r2.cloudflarestorage.com"] if x)
+os.environ["no_proxy"] = os.environ["NO_PROXY"]
 DEADLINE = time.time() + float(os.environ.get("SCRAPE_MAX_HOURS", "1")) * 3600 - 300
 MAGIC = [(b"%PDF", "pdf", "application/pdf"), (b"\xd0\xcf\x11\xe0", "xls", "application/vnd.ms-excel"),
          (b"PK\x03\x04", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")]
@@ -167,7 +170,7 @@ def run_item(hub, item, stop, max_files=None):
                          "text_digits": text_digits, "pages": pages})
         hub.metric("files_saved")
         got += 1
-        time.sleep(max(1.0, hub.settings.get("delay_ms", 1000) / 1000))
+        time.sleep(max(0.5, hub.settings.get("delay_ms", 1000) / 1000))
     return "done", None, got
 
 
