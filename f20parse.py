@@ -113,6 +113,24 @@ def page_text_meta(text):
             "kind": k.group(0).strip() if k else None}
 
 
+def drop_footer(page):
+    """Remove the 'Page N' footer characters (ENCORE prints them over the last table row)."""
+    cs = page.chars
+    bad = set()
+    for i in range(len(cs) - 3):
+        if "".join(c["text"] for c in cs[i:i + 4]) == "Page" and len({round(c["top"]) for c in cs[i:i + 4]}) == 1:
+            font, size, top = cs[i]["fontname"], round(cs[i]["size"], 1), round(cs[i]["top"])
+            bad.update(id(c) for c in cs[i:i + 4])
+            for c in cs[i + 4:i + 10]:
+                if c["text"].isdigit() and c["fontname"] == font and round(c["size"], 1) == size and abs(round(c["top"]) - top) <= 1:
+                    bad.add(id(c))
+                elif c["text"].strip():
+                    break
+    if not bad:
+        return page
+    return page.filter(lambda o: id(o) not in bad)
+
+
 def parse_pdf_text(path):
     """Text-layer PDF -> list of AC tables: {ac_no, ac_name, electors, candidates, rows, summary, pages, bad_lines}."""
     import pdfplumber
@@ -130,6 +148,7 @@ def parse_pdf_text(path):
             elif meta["electors"] and not cur.get("electors"):
                 cur["electors"] = meta["electors"]
             cur["pages"].append(pno)
+            page = drop_footer(page)
             words = page.extract_words(keep_blank_chars=False, use_text_flow=False, x_tolerance=0.8)
             lines = lines_of(words)
             first = None
