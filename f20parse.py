@@ -45,6 +45,9 @@ def split_row(nums, k=None):
 def parse_numeric_line(tokens, k=None):
     """tokens of one text line -> dict(ps..., votes, valid, ...) or None. Leading 1-3 tokens are the station id(s)."""
     toks = [t.replace(",", "") for t in tokens if t not in ("|",)]
+    if toks and len(toks[0]) % 2 == 0 and len(toks[0]) >= 2 and toks[0][:len(toks[0]) // 2] == toks[0][len(toks[0]) // 2:]:
+        h = len(toks[0]) // 2                              # serial and station number printed touching: "100100"
+        toks = [toks[0][:h], toks[0][h:]] + toks[1:]
     for lead in (1, 2, 3):
         if len(toks) <= lead + 3:
             break
@@ -127,11 +130,15 @@ def parse_pdf_text(path):
             elif meta["electors"] and not cur.get("electors"):
                 cur["electors"] = meta["electors"]
             cur["pages"].append(pno)
-            words = page.extract_words(keep_blank_chars=False, use_text_flow=False, x_tolerance=1.5)
+            words = page.extract_words(keep_blank_chars=False, use_text_flow=False, x_tolerance=0.8)
             lines = lines_of(words)
             first = None
             for i, ln in enumerate(lines):
                 toks = [w["text"] for w in ln]
+                if "Page" in toks:                       # footer "Page N" printed on the last row's line
+                    j = toks.index("Page")
+                    toks = toks[:j] + toks[j + 2:]
+                    ln = ln[:j] + ln[j + 2:]
                 row = parse_numeric_line(toks, cur["k"])
                 if row is None and cur["k"] is None:
                     row = parse_numeric_line(toks)
