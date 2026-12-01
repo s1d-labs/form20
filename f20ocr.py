@@ -320,7 +320,44 @@ def tight(c, margin=5):
     return c[y0:y1, x0:x1]
 
 
-def page_rows(g, k=None, transpose=False):
+def column_shifts(hor, cols, ys, max_shift, ref_col=None):
+    """Photographed (curved) pages: per column, the vertical shift of its row lines against the reference row lines `ys`.
+    Row lines repeat, so a shift is ambiguous by whole rows: start at the reference column (shift 0) and move outwards,
+    each column staying within ~0.4 row of its neighbour's shift."""
+    H = hor.shape[0]
+    ref = np.zeros(H, np.float32)
+    for y in ys:
+        ref[max(0, y - 2):min(H, y + 3)] = 1.0
+    pitch = float(np.median(np.diff(sorted(set(ys))))) if len(set(ys)) > 2 else max_shift
+    win = max(4, int(0.4 * pitch))
+
+    def score(c, sh):
+        x0, x1 = cols[c]
+        p = (hor[:, x0:x1] > 0).sum(1).astype(np.float32)
+        if p.max() <= 0:
+            return 0.0
+        p /= p.max()
+        if sh >= 0:
+            return float((p[sh:] * ref[:H - sh]).sum())
+        return float((p[:H + sh] * ref[-sh:]).sum())
+
+    n = len(cols)
+    r0 = ref_col if ref_col is not None else n // 2
+    out = [0] * n
+    for order in (range(r0 + 1, n), range(r0 - 1, -1, -1)):
+        prev = 0
+        for c in order:
+            best, bs = -1.0, prev
+            for sh in range(prev - win, prev + win + 1):
+                v = score(c, sh)
+                if v > best:
+                    best, bs = v, sh
+            out[c] = bs
+            prev = bs
+    return out
+
+
+def page_rows(g, k=None, transpose=False, local=False):
     """Upright grey page -> (rows, info). Grid cells read by the CRNN; rows checked with the Form 20 checksums.
     transpose=True: polling stations run as columns, candidates as rows (Haryana LS 2024 layout)."""
     g, ang = deskew(g)
@@ -328,9 +365,14 @@ def page_rows(g, k=None, transpose=False):
     info = {"h_lines": len(ys), "v_lines": len(xs), "skew": round(ang, 2)}
     if len(xs) < 6 or len(ys) < 4:
         return [], {**info, "error": "no grid"}
+    ref_col = None
     clean = g.copy()
     clean[(hor > 0) | (ver > 0)] = 255
     cols = [(xs[c], xs[c + 1]) for c in range(len(xs) - 1) if xs[c + 1] - xs[c] > 20]
+    if local and cols:                                          # row lines from the column with the most of them
+        profs = [peaks((hor[:, x0:x1] > 0).sum(1), 0.35, 4) for x0, x1 in cols]
+        ref_col = max(range(len(profs)), key=lambda i: len(profs[i]))
+        ys = profs[ref_col]
     bands = [(ys[r], ys[r + 1]) for r in range(len(ys) - 1) if ys[r + 1] - ys[r] > 12]
     if not bands:
         return [], {**info, "error": "no rows"}
@@ -341,10 +383,13 @@ def page_rows(g, k=None, transpose=False):
     tall = {keepb.index(i) for i in tall if i in keepb}
     bands = [bands[i] for i in keepb]
     thr_ink = max(6, int(0.004 * med * med))
+    shifts = column_shifts(hor, cols, [y for b in bands for y in b], int(1.5 * med), ref_col) if local else [0] * len(cols)
+    info["shifts"] = shifts if local else None
     crops, where = [], []
     for r, (y0, y1) in enumerate(bands):
         for c, (x0, x1) in enumerate(cols):
-            cr = cell_crop(clean, y0, y1, x0, x1, trim=r in tall)
+            sh = shifts[c]
+            cr = cell_crop(clean, max(0, y0 + sh), max(0, y1 + sh), x0, x1, trim=r in tall)
             if ink(cr) >= thr_ink:
                 crops.append(cr)
                 where.append((r, c))
@@ -508,6 +553,11 @@ def ocr_pdf(path, max_pages=400):
                 tables.append(cur)
             cur = {**meta, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None, "ocr": []}
         rows, info = page_rows(g, cur["k"], transpose=tr)
+        okn = sum(1 for r in rows if "votes" in r)
+        if not tr and len(rows) >= 5 and okn < 0.7 * len(rows):     # curved / photographed page: rows follow the page
+            rows2, info2 = page_rows(g, cur["k"], transpose=False, local=True)
+            if sum(1 for r in rows2 if "votes" in r) > okn:
+                rows, info = rows2, {**info2, "mode": "local"}
         if cur["k"] is None:
             ks = [len(r["votes"]) for r in rows if "votes" in r]
             if ks:
