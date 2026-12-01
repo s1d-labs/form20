@@ -162,59 +162,198 @@ def strip_words(img, x0, x1, y0, y1, scale=1.6):
     return ws
 
 
+# ------------------------------------------------------------------ CRNN cell reader (ONNX)
+
+MODEL_DIR = Path(__file__).resolve().parent / "models"
+_SESS = None
+_CHARS = None
+CH = 32
+
+
+def reader():
+    global _SESS, _CHARS
+    if _SESS is None:
+        import json
+        import onnxruntime as ort
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 2
+        _SESS = ort.InferenceSession(str(MODEL_DIR / "digits.onnx"), so, providers=["CPUExecutionProvider"])
+        _CHARS = json.load(open(MODEL_DIR / "charset.json"))
+    return _SESS, _CHARS
+
+
+def prep_cell(im):
+    im = cv2.copyMakeBorder(im, 3, 3, 3, 3, cv2.BORDER_CONSTANT, value=255)
+    w = max(8, int(im.shape[1] * CH / im.shape[0]))
+    w = min(w, 320)
+    im = cv2.resize(im, (w, CH), interpolation=cv2.INTER_AREA if im.shape[0] > CH else cv2.INTER_CUBIC)
+    return (255 - im).astype(np.float32) / 255.0
+
+
+def read_cells(crops):
+    """[grey crop] -> [(text, confidence)] with one batched CRNN pass (CTC greedy)."""
+    if not crops:
+        return []
+    sess, chars = reader()
+    ims = [prep_cell(c) for c in crops]
+    out = [None] * len(ims)
+    order = sorted(range(len(ims)), key=lambda i: ims[i].shape[1])
+    for k in range(0, len(order), 256):
+        idx = order[k:k + 256]
+        W = max(ims[i].shape[1] for i in idx)
+        W = (W + 3) // 4 * 4
+        x = np.zeros((len(idx), 1, CH, W), np.float32)
+        for j, i in enumerate(idx):
+            x[j, 0, :, :ims[i].shape[1]] = ims[i]
+        y = sess.run(None, {"x": x})[0]                         # B,T,n
+        e = np.exp(y - y.max(-1, keepdims=True))
+        p = e / e.sum(-1, keepdims=True)
+        for j, i in enumerate(idx):
+            seq = p[j].argmax(-1)
+            s, prev, confs = [], 0, []
+            for t, kk in enumerate(seq):
+                if kk != prev and kk != 0:
+                    s.append(chars[kk - 1])
+                    confs.append(p[j, t, kk])
+                prev = kk
+            out[i] = ("".join(s), float(min(confs)) if confs else 1.0)
+    return out
+
+
+def ink(crop):
+    if crop.size == 0:
+        return 0
+    return int((crop < 128).sum())
+
+
+def cell_crop(g, y0, y1, x0, x1, inset=3):
+    return g[max(0, y0 + inset):max(0, y1 - inset), max(0, x0 + inset):max(0, x1 - inset)]
+
+
 def page_rows(g, k=None):
-    """Upright grey page -> (rows, info). rows: [{ids, votes, valid, ..., flags}]."""
+    """Upright grey page -> (rows, info). Grid cells read by the CRNN; rows checked with the Form 20 checksums."""
     g, ang = deskew(g)
     b, hor, ver, ys, xs = grid(g)
     info = {"h_lines": len(ys), "v_lines": len(xs), "skew": round(ang, 2)}
-    if len(xs) < 6:
+    if len(xs) < 6 or len(ys) < 4:
         return [], {**info, "error": "no grid"}
     clean = g.copy()
     clean[(hor > 0) | (ver > 0)] = 255
-    top = ys[0] if ys else 0
-    bot = ys[-1] if ys else g.shape[0]
-    cols = [(xs[c], xs[c + 1]) for c in range(len(xs) - 1) if xs[c + 1] - xs[c] > 25]
-    col_words = [strip_words(clean, x0 + 3, x1 - 3, top, bot) for x0, x1 in cols]
-    # rows: y positions of numbers in the first column that has a run of small increasing integers (the serial column)
-    anchor = None
-    for j, ws in enumerate(col_words):
-        if len(ws) >= 3:
-            anchor = j
-            break
-    if anchor is None:
-        return [], {**info, "error": "no numbers"}
-    row_ys = sorted(w["y"] for w in col_words[anchor])
-    if len(row_ys) > 1:
-        pitch = float(np.median(np.diff(row_ys)))
-    else:
-        pitch = 40.0
-    info["pitch"] = round(pitch, 1)
+    cols = [(xs[c], xs[c + 1]) for c in range(len(xs) - 1) if xs[c + 1] - xs[c] > 20]
+    bands = [(ys[r], ys[r + 1]) for r in range(len(ys) - 1) if ys[r + 1] - ys[r] > 12]
+    if not bands:
+        return [], {**info, "error": "no rows"}
+    hs = sorted(y1 - y0 for y0, y1 in bands)
+    med = hs[len(hs) // 2]
+    bands = [(y0, y1) for y0, y1 in bands if y1 - y0 <= 2.2 * med]
+    thr_ink = max(6, int(0.004 * med * med))
+    crops, where = [], []
+    for r, (y0, y1) in enumerate(bands):
+        for c, (x0, x1) in enumerate(cols):
+            cr = cell_crop(clean, y0, y1, x0, x1)
+            if ink(cr) >= thr_ink:
+                crops.append(cr)
+                where.append((r, c))
+    reads = read_cells(crops)
+    grid_txt = [[("", 1.0)] * len(cols) for _ in bands]
+    for (r, c), rd in zip(where, reads):
+        grid_txt[r][c] = rd
+    # numeric columns: most non-empty cells read as confident numbers
+    keep = []
+    for c in range(len(cols)):
+        vals = [grid_txt[r][c] for r in range(len(bands)) if grid_txt[r][c][0]]
+        good = [v for v in vals if re.fullmatch(r"\d{1,7}[A-Z]?", v[0]) and v[1] > 0.5]
+        if vals and len(good) >= 0.6 * len(vals):
+            keep.append(c)
+    info["cols"] = len(cols)
+    info["num_cols"] = len(keep)
     rows = []
-    for ry in row_ys:
-        vals = []
-        for j, ws in enumerate(col_words):
-            near = sorted([w for w in ws if abs(w["y"] - ry) < pitch * 0.45], key=lambda w: w["x"])
-            vals.append("".join(w["t"] for w in near))
-        row = fit_row(vals[anchor:], k)
+    for r, (y0, y1) in enumerate(bands):
+        cells = [grid_txt[r][c] for c in keep]
+        vals = [t for t, _ in cells]
+        if sum(1 for v in vals if v) < max(5, len(keep) // 2):
+            continue
+        row = fit_row(vals, k)
         if row is None:
-            y0, y1 = int(ry - pitch / 2), int(ry + pitch / 2)
-            vals2 = [read_cell(clean, y0, y1, x0, x1) for x0, x1 in cols[anchor:]]
-            row = fit_row(vals2, k)
-            if row is None:
-                fixed = fix_one(vals2, k) or fix_one(vals[anchor:], k)
-                if fixed:
-                    fixed["flags"] = ["fixed_by_sum"]
-                    fixed["y"] = ry
-                    rows.append(fixed)
-                    continue
-                rows.append({"raw": vals[anchor:], "raw2": vals2, "flags": ["checksum"], "y": ry})
+            fixed = fix_one(vals, k)
+            if fixed:
+                lowc = min(range(len(cells)), key=lambda i: cells[i][1])
+                fixed["flags"] = ["fixed_by_sum"]
+                fixed["y"] = y0
+                rows.append(fixed)
                 continue
-            row["flags"] = ["reread"]
-        row["y"] = ry
+            labs = [lbl for lbl in vals]
+            if not re.fullmatch(r"\d", "".join(labs)[:1] or "x"):
+                pass
+            rows.append({"raw": vals, "conf": [round(c, 3) for _, c in cells], "flags": ["checksum"], "y": y0})
+            continue
+        row["y"] = y0
+        row["min_conf"] = round(min(c for _, c in cells if _), 3) if any(t for t, _ in cells) else None
         rows.append(row)
     return rows, info
 
 
+def ocr_pdf(path, max_pages=400):
+    """Scanned Form 20 PDF -> AC tables (same shape as f20parse.parse_pdf_text). AC number per page from a header OCR."""
+    import pytesseract as pt
+    from f20parse import page_text_meta
+
+    tables, cur = [], None
+    for pno in range(1, min(n_pages(path), max_pages) + 1):
+        g = upright(render(path, pno))
+        hdr = g[: g.shape[0] // 4]
+        try:
+            txt = pt.image_to_string(hdr, config="--psm 6")
+        except Exception:                                         # noqa: BLE001
+            txt = ""
+        meta = page_text_meta(txt)
+        if cur is None or (meta["ac_no"] and meta["ac_no"] != cur["ac_no"]):
+            if cur:
+                tables.append(cur)
+            cur = {**meta, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None, "ocr": []}
+        rows, info = page_rows(g, cur["k"])
+        if cur["k"] is None:
+            ks = [len(r["votes"]) for r in rows if "votes" in r]
+            if ks:
+                cur["k"] = max(set(ks), key=ks.count)
+        for r in rows:
+            r["page"] = pno
+        good = [r for r in rows if "votes" in r and (cur["k"] is None or len(r["votes"]) == cur["k"])]
+        # a row whose ids are not a station number but the sums hold is a summary row (Total EVM / Postal / Total)
+        for r in good:
+            if r["ids"] and r["ids"][0] in ("0",) and len(r["ids"]) == 1:
+                cur["summary"].append(r)
+            else:
+                cur["rows"].append(r)
+        cur["bad_lines"] += sum(1 for r in rows if "votes" not in r)
+        cur["pages"].append(pno)
+        cur["ocr"].append({"page": pno, **info, "rows_ok": len(good), "rows_bad": sum(1 for r in rows if "votes" not in r)})
+    if cur:
+        tables.append(cur)
+    return [t for t in tables if t["rows"] or t["summary"]]
+
+
+def fit_row(vals, k=None):
+    """Cell strings of one grid row -> parsed row when a split makes the checksums hold."""
+    toks = [v for v in vals]
+    while toks and not toks[0]:
+        toks = toks[1:]
+    while toks and not toks[-1]:
+        toks = toks[:-1]
+    for lead in (1, 2):
+        if len(toks) <= lead + 3:
+            continue
+        ids = toks[:lead]
+        if not all(PSNUM.match(x or "") for x in ids):
+            continue
+        rest = [int(x) if x else 0 for x in toks[lead:]]
+        while rest and rest[-1] == 0 and len(rest) > 4 and not toks[-1]:
+            rest = rest[:-1]
+        sp = split_row(rest, k)
+        if sp:
+            votes, d = sp
+            return {"ids": ids, "votes": votes, **d}
+    return None
 def fix_one(vals, k=None):
     """One vote cell misread: when total = valid + rejected + NOTA holds, set the single cell that makes sum(votes) = valid.
     Only used when exactly one cell differs between two independent readings is not available; we try each cell and accept only
@@ -249,24 +388,3 @@ def fix_one(vals, k=None):
     return None
 
 
-def fit_row(vals, k=None):
-    """Cell strings of one grid row -> parsed row when a split makes the checksums hold."""
-    toks = [v for v in vals]
-    while toks and not toks[0]:
-        toks = toks[1:]
-    while toks and not toks[-1]:
-        toks = toks[:-1]
-    for lead in (1, 2):
-        if len(toks) <= lead + 3:
-            continue
-        ids = toks[:lead]
-        if not all(PSNUM.match(x or "") for x in ids):
-            continue
-        rest = [int(x) if x else 0 for x in toks[lead:]]
-        while rest and rest[-1] == 0 and len(rest) > 4 and not toks[-1]:
-            rest = rest[:-1]
-        sp = split_row(rest, k)
-        if sp:
-            votes, d = sp
-            return {"ids": ids, "votes": votes, **d}
-    return None
