@@ -1,0 +1,252 @@
+"""Parse Form 20 result sheets into tables. Pure functions over files on disk (no network).
+
+ENCORE "FINAL RESULT SHEET" layout (text-layer PDFs): per page a header (Total No. of Electors ..., Name of Assembly/segment
+...<ac>-<name>), a candidate header row, then one row per polling station:
+    <serial> [<ps no>] <votes per candidate ...> <total valid> [<rejected>] <NOTA> <total> [<tendered>]
+then summary rows (Total EVM votes, Postal votes, Total votes polled ...).
+Rows are accepted only when the checksums hold: sum(candidate votes) == total valid, total valid + rejected + NOTA == total.
+"""
+import re
+import statistics
+
+NUM = re.compile(r"^\d{1,7}$")
+PSNUM = re.compile(r"^\d{1,4}[A-Za-z]{0,2}(\(\w+\))?$")
+TAILS = [("valid", "rejected", "nota", "total", "tendered"), ("valid", "nota", "total", "tendered"),
+         ("valid", "rejected", "nota", "total"), ("valid", "nota", "total")]
+AC_RE = re.compile(r"Name\s+of\s+Assembly\s*(?:Constituency)?\s*/?\s*(?:segment)?\s*[.:…\s]*\s*(\d{1,3})\s*[-–—.]\s*([^\n]+?)"
+                   r"(?:\s+Assembly(?:\s+Election|\s+Constituency|\s+Segment)?|\s*$)", re.I)
+ELECTORS_RE = re.compile(r"Total\s+No\.?\s*of\s+Electors[^\n]*?[.:…\s]+(\d[\d,]{2,})", re.I)
+PC_RE = re.compile(r"Name\s+of\s+(?:Parliamentary|Parliament)\s+Constituency[^\n]*?[.:…\s]+(\d{1,3})\s*[-–—.]\s*([^\n]+)", re.I)
+KIND_RE = re.compile(r"ELECTION\s+TO\s+THE\s+(HOUSE\s+OF\s+(THE\s+)?PEOPLE|HOUSE\s+OF\s+PARLIAMENT|LEGISLATIVE\s+ASSEMBLY)[^\n]*", re.I)
+SUMMARY_RE = re.compile(r"total|postal|evm|grand|votes?\s+polled|proxy|tender", re.I)
+
+
+def split_row(nums, k=None):
+    """nums: ints after the polling-station id(s). -> (votes, tail dict) when a tail layout makes the checksums hold."""
+    best = None
+    for tail in TAILS:
+        t = len(tail)
+        if len(nums) < t + 1:
+            continue
+        votes, rest = nums[:-t], nums[-t:]
+        d = dict(zip(tail, rest))
+        if k is not None and len(votes) != k:
+            continue
+        if sum(votes) != d["valid"]:
+            continue
+        if d["valid"] + d.get("rejected", 0) + d["nota"] != d["total"]:
+            continue
+        cand = (votes, d)
+        if best is None or len(tail) > len(best[1]):
+            best = cand
+    return best
+
+
+def parse_numeric_line(tokens, k=None):
+    """tokens of one text line -> dict(ps..., votes, valid, ...) or None. Leading 1-3 tokens are the station id(s)."""
+    toks = [t.replace(",", "") for t in tokens if t not in ("|",)]
+    for lead in (1, 2, 3):
+        if len(toks) <= lead + 3:
+            break
+        ids, rest = toks[:lead], toks[lead:]
+        if not all(PSNUM.match(x) for x in ids) or not all(NUM.match(x) for x in rest):
+            continue
+        sp = split_row([int(x) for x in rest], k)
+        if sp:
+            votes, d = sp
+            return {"ids": ids, "votes": votes, **d}
+    return None
+
+
+def lines_of(words, tol=3.0):
+    """pdfplumber words -> lines (list of word lists sorted by x), grouped by `top`."""
+    out = []
+    for w in sorted(words, key=lambda w: (round(w["top"]), w["x0"])):
+        if out and abs(out[-1][0] - w["top"]) <= tol:
+            out[-1][1].append(w)
+        else:
+            out.append([w["top"], [w]])
+    return [sorted(ws, key=lambda w: w["x0"]) for _, ws in out]
+
+
+HEADER_WORDS = {"serial", "no", "no.", "of", "polling", "station", "total", "valid", "votes", "rejected", "nota", "tendered",
+                "cast", "in", "favour", "sl.", "sl", "ps", "name", "for", "votes)", "(votes", "candidates"}
+
+
+def candidate_names(lines, first_row_idx, vote_xs):
+    """Header words between the 'Votes Cast in favour of' line and the first data row, assigned to vote columns by x."""
+    if not vote_xs:
+        return []
+    start = max(0, first_row_idx - 12)
+    for i in range(first_row_idx - 1, start - 1, -1):
+        if any(re.search(r"favou?r|serial", w["text"], re.I) for w in lines[i]):
+            start = i
+            break
+    gaps = [b - a for a, b in zip(vote_xs, vote_xs[1:])] or [80]
+    half = min(gaps) / 2 if gaps else 40
+    bounds = [vote_xs[0] - half] + [(a + b) / 2 for a, b in zip(vote_xs, vote_xs[1:])] + [vote_xs[-1] + half]
+    cols = [[] for _ in vote_xs]
+    for ln in lines[start:first_row_idx]:
+        for w in ln:
+            t = w["text"]
+            if re.fullmatch(r"\d+", t) or t.lower() in HEADER_WORDS or re.search(r"favou?r", t, re.I):
+                continue
+            xc = (w["x0"] + w["x1"]) / 2
+            for j in range(len(vote_xs)):
+                if bounds[j] <= xc < bounds[j + 1]:
+                    cols[j].append((round(w["top"]), w["x0"], t))
+                    break
+    return [" ".join(t for _, _, t in sorted(c)) for c in cols]
+
+
+def page_text_meta(text):
+    m = AC_RE.search(text)
+    e = ELECTORS_RE.search(text)
+    p = PC_RE.search(text)
+    k = KIND_RE.search(text)
+    return {"ac_no": int(m.group(1)) if m else None, "ac_name": m.group(2).strip(" .") if m else None,
+            "electors": int(e.group(1).replace(",", "")) if e else None,
+            "pc_no": int(p.group(1)) if p else None, "pc_name": p.group(2).strip(" .") if p else None,
+            "kind": k.group(0).strip() if k else None}
+
+
+def parse_pdf_text(path):
+    """Text-layer PDF -> list of AC tables: {ac_no, ac_name, electors, candidates, rows, summary, pages, bad_lines}."""
+    import pdfplumber
+
+    tables = []
+    cur = None
+    with pdfplumber.open(path) as pdf:
+        for pno, page in enumerate(pdf.pages, 1):
+            text = page.extract_text() or ""
+            meta = page_text_meta(text)
+            if cur is None or (meta["ac_no"] and meta["ac_no"] != cur["ac_no"]):
+                if cur:
+                    tables.append(cur)
+                cur = {**meta, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None}
+            elif meta["electors"] and not cur.get("electors"):
+                cur["electors"] = meta["electors"]
+            cur["pages"].append(pno)
+            words = page.extract_words(keep_blank_chars=False, use_text_flow=False, x_tolerance=1.5)
+            lines = lines_of(words)
+            first = None
+            for i, ln in enumerate(lines):
+                toks = [w["text"] for w in ln]
+                row = parse_numeric_line(toks, cur["k"])
+                if row is None and cur["k"] is None:
+                    row = parse_numeric_line(toks)
+                if row:
+                    if cur["k"] is None:
+                        cur["k"] = len(row["votes"])
+                    if first is None:
+                        first = i
+                        lead = len(row["ids"])
+                        xs = [(w["x0"] + w["x1"]) / 2 for w in ln[lead:lead + len(row["votes"])]]
+                        if not cur["candidates"]:
+                            cur["candidates"] = candidate_names(lines, i, xs)
+                    row["page"] = pno
+                    cur["rows"].append(row)
+                    continue
+                allnum = [t.replace(",", "") for t in toks]
+                if cur["k"] and all(NUM.match(t) for t in allnum):
+                    sp = split_row([int(t) for t in allnum], cur["k"])
+                    if sp:
+                        near = [" ".join(w["text"] for w in lines[j]) for j in (i - 1, i + 1) if 0 <= j < len(lines)
+                                and not any(NUM.match(w["text"].replace(",", "")) for w in lines[j])]
+                        cur["summary"].append({"label": " ".join(near)[:80], "page": pno, "votes": sp[0], **sp[1]})
+                        continue
+                label = " ".join(t for t in toks if not NUM.match(t.replace(",", "")))
+                nums = [int(t.replace(",", "")) for t in toks if NUM.match(t.replace(",", ""))]
+                sp = split_row(nums, cur["k"]) if cur["k"] and len(nums) >= 3 else None
+                if sp or (label and SUMMARY_RE.search(label) and len(nums) >= 3):
+                    sp = sp or split_row(nums)
+                    if not SUMMARY_RE.search(label):
+                        label = " ".join([label] + [" ".join(w["text"] for w in lines[j]) for j in (i - 1, i + 1)
+                                                    if 0 <= j < len(lines) and not any(NUM.match(w["text"]) for w in lines[j])])
+                    cur["summary"].append({"label": label[:80], "page": pno, "nums": nums,
+                                           **({"votes": sp[0], **sp[1]} if sp else {})})
+                elif len(nums) >= 6 and len(nums) >= len(toks) - 2:
+                    cur["bad_lines"] += 1
+    if cur:
+        tables.append(cur)
+    return [t for t in tables if t["rows"] or t["summary"]]
+
+
+def has_text(path, min_chars=200):
+    import pdfplumber
+
+    with pdfplumber.open(path) as pdf:
+        n = 0
+        for page in pdf.pages[:3]:
+            t = page.extract_text() or ""
+            n += len(re.findall(r"\d", t))
+        return n >= min_chars
+
+
+# ------------------------------------------------------------------ Excel (UP AE 2022 layout and similar)
+
+def parse_xls(path):
+    """Workbook with one sheet per AC (UP 2022): header rows, then rows AC | PS no | PS name | electors | turnout M F O T | ...
+    | per candidate: S.No | party | votes. Returns AC tables like parse_pdf_text (plus turnout by gender)."""
+    import xlrd
+
+    book = xlrd.open_workbook(path)
+    out = []
+    for sh in book.sheets():
+        if sh.nrows < 6:
+            continue
+        hdr = None
+        for r in range(min(12, sh.nrows)):
+            vals = [str(c.value).strip() for c in sh.row(r)]
+            if any("polling" in v.lower() for v in vals) and any("party" in v.lower() for v in [str(c.value) for c in sh.row(r + 1)]):
+                hdr = r
+                break
+        if hdr is None:
+            continue
+        top = [str(c.value).strip() for c in sh.row(hdr)]
+        sub = [str(c.value).strip() for c in sh.row(hdr + 1)]
+        votes_cols = [j for j, v in enumerate(sub) if v.lower().startswith("votes")]
+        names = []
+        for j in votes_cols:
+            nm = next((top[i] for i in (j - 2, j - 1, j) if 0 <= i < len(top) and top[i]), "")
+            party = sub[j - 1] if j >= 1 else ""
+            names.append(nm)
+        rows = []
+        party_by_col = {}
+        for r in range(hdr + 2, sh.nrows):
+            v = sh.row_values(r)
+            if not v or v[0] in ("", None):
+                continue
+            if isinstance(v[0], str) and not v[0].strip().replace(".", "").isdigit():
+                if "total" in v[0].lower():
+                    out_summary = v
+                continue
+            try:
+                ps = str(v[1]).rstrip("0").rstrip(".") if isinstance(v[1], float) else str(v[1])
+                votes = [int(float(v[j] or 0)) for j in votes_cols]
+            except (ValueError, IndexError):
+                continue
+            for j in votes_cols:
+                if v[j - 1] and j not in party_by_col:
+                    party_by_col[j] = str(v[j - 1])
+            num = lambda x: int(float(x)) if str(x).strip() not in ("", "-") else None
+            rows.append({"ids": [ps], "ps_name_raw": str(v[2]), "electors": num(v[3]), "turnout_m": num(v[4]),
+                         "turnout_f": num(v[5]), "turnout_o": num(v[6]), "turnout": num(v[7]), "col8": num(v[8]),
+                         "col9": num(v[9]), "votes": votes, "valid": sum(votes)})
+        ac_no = None
+        try:
+            ac_no = int(float(sh.row_values(hdr + 3)[0]))
+        except (ValueError, IndexError):
+            m = re.match(r"\d+", sh.name)
+            ac_no = int(m.group()) if m else None
+        out.append({"ac_no": ac_no, "ac_name": str(sh.row_values(0)[0]).strip(), "sheet": sh.name, "electors": None,
+                    "candidates": names, "parties": [party_by_col.get(j, "") for j in votes_cols], "rows": rows,
+                    "header_top": top[:12], "header_sub": sub[:12], "summary": [], "k": len(votes_cols)})
+    return out
+
+
+def quality(t):
+    """Per-table quality numbers."""
+    rows = t["rows"]
+    return {"rows": len(rows), "k": t.get("k"), "bad_lines": t.get("bad_lines", 0), "candidates_named": sum(1 for c in t.get("candidates", []) if c),
+            "valid_sum": sum(r["valid"] for r in rows)}

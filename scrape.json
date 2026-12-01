@@ -1,13 +1,13 @@
 {
   "family": "form20",
-  "about": "Form 20 booth-wise election results, all India (CEO/DEO files into the bucket, then tabulated)",
+  "about": "Form 20 (polling-station-wise election results) of every state and UT: result sheets from CEO/DEO sites into the bucket, then tabulated.",
   "setup": [
     "pip install -r requirements.txt"
   ],
   "tasks": {
-    "crawl": [
+    "collect": [
       "python",
-      "crawl.py"
+      "collect.py"
     ]
   }
 }

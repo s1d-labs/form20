@@ -1,27 +1,28 @@
-"""What this family scrapes. Change this file first.
-
-FAMILY must equal the repo name (s1d-labs/<FAMILY>) and the family the hub owner added on scrape.s1d.me/runners.
-Each project is one queue of work on one site; `target` is the host it hits (the hub caps workers per target).
-"""
+"""Projects of the form20 family: Form 20 (polling-station-wise result sheets) of every state and UT, LS 2024 + latest assembly
+election. One queue item per source (state x election); sources.py says where each one is."""
 import json
 from pathlib import Path
 
+from sources import SOURCES
+
 FAMILY = json.loads((Path(__file__).parent / "scrape.json").read_text())["family"]
+
+# small single-file sources first, so a check run (`scrape-check --items 2`) is quick
+FIRST = ["mz-ls2024-p2", "tr-ls2024-p2"]
+ORDER = FIRST + [s["id"] for s in SOURCES if s["id"] not in FIRST]
 
 PROJECTS = [
     {
-        "name": f"{FAMILY}-books",              # project names: 2-64 chars of a-z 0-9 - _, start them with the family name
-        "title": "Books to Scrape catalogue",
-        "task": "crawl",                         # a task from scrape.json
-        "target": "books.toscrape.com",
-        "env": {"SITE": "https://books.toscrape.com"},
-        "probe": f"{FAMILY}:books.toscrape.com",
-        "unit_label": "page", "record_label": "book",
-        # the queue: one item per catalogue page; `expected` (records per item) gives progress and ETAs on the dashboard
-        "items": [{"key": f"page-{n}", "payload": {"url": f"https://books.toscrape.com/catalogue/page-{n}.html", "expected": 20}}
-                  for n in range(1, 51)],
+        "name": f"{FAMILY}-files",
+        "title": "Form 20 files (all India): CEO/DEO result sheets into the bucket, one record per file",
+        "task": "collect",
+        "target": "ceo-sites",                 # many hosts; one worker per source, sequential downloads inside it
+        "env": {},
+        "proxy": "IN",                         # most CEO sites are .gov.in / .nic.in: run from Indian IPs
+        "threads": 1, "delay_ms": 1500, "max_workers": 12,
+        "unit_label": "source", "record_label": "file",
+        "items": [{"key": sid, "payload": {"source": sid}} for sid in ORDER],
     },
 ]
 
-# health checks the hub runs every minute; work for a project holds while its probe fails
-PROBES = [{"name": f"{FAMILY}:books.toscrape.com", "url": "https://books.toscrape.com/", "expect": "All products"}]
+PROBES = []
