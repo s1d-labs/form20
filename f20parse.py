@@ -217,6 +217,8 @@ def parse_xls(path):
             v = sh.row_values(r)
             if not v or v[0] in ("", None):
                 continue
+            if all(isinstance(x, float) and int(x) == i + 1 for i, x in enumerate(v[:6])):
+                continue                                   # the column-number row under the header
             if isinstance(v[0], str) and not v[0].strip().replace(".", "").isdigit():
                 if "total" in v[0].lower():
                     out_summary = v
