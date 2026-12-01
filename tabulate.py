@@ -90,8 +90,9 @@ def main():
                 hub.failure("tabulate", item["key"], f"{type(e).__name__}: {e}"[:300])
                 hub.complete([item["key"]], "failed", error=f"{type(e).__name__}: {e}"[:200])
                 continue
-            if method == "needs_ocr":
-                hub.complete([item["key"]], "failed", error="needs OCR")
+            if method == "needs_ocr":                         # a scan: left for the OCR pass (queue reset to pending then)
+                hub.failure("needs-ocr", item["key"], note or "no usable text layer")
+                hub.complete([item["key"]], "done", fetched=0)
                 continue
             for i, t in enumerate(tables):
                 hub.record(f"{item['key']}#{i}", table_record(meta, method, i, t))
