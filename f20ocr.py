@@ -576,6 +576,8 @@ def ocr_pdf(path, max_pages=400):
             else:
                 cur["rows"].append(r)
         cur["bad_lines"] += sum(1 for r in rows if "votes" not in r)
+        cur["rows"] += [{"page": r.get("page"), "raw": r.get("raw"), "conf": r.get("conf"), "flags": r.get("flags")}
+                        for r in rows if "votes" not in r]          # kept as read, flagged (no votes)
         cur["pages"].append(pno)
         cur["ocr"].append({"page": pno, **info, "rows_ok": len(good), "rows_bad": sum(1 for r in rows if "votes" not in r)})
     if cur:

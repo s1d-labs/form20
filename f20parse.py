@@ -343,6 +343,6 @@ def quality(t):
     rows = t["rows"]
     ok = [r for r in rows if "votes" in r]
     return {"rows": len(rows), "rows_ok": len(ok), "k": t.get("k"), "bad_lines": t.get("bad_lines", 0),
-            "candidates_named": sum(1 for c in t.get("candidates", []) if c), "valid_sum": sum(r["valid"] for r in ok),
+            "candidates_named": sum(1 for c in t.get("candidates") or [] if c), "valid_sum": sum(r["valid"] for r in ok),
             "flags": {f: sum(1 for r in rows if f in (r.get("flags") or [])) for f in ("reread", "fixed_by_sum", "checksum")},
             "column_check": column_check(t)}
