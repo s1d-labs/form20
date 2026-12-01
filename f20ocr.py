@@ -59,6 +59,24 @@ def peaks(profile, min_frac, min_gap):
     return [int(np.mean(g)) for g in out]
 
 
+DPI = 300
+ROTS = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+
+def apply_rot(g, rot):
+    return g if not ROTS.get(rot) else cv2.rotate(g, ROTS[rot])
+
+
+def upright_rot(g):
+    """(upright image, clockwise rotation applied in degrees)."""
+    u = upright(g)
+    for rot in (0, 90, 180, 270):
+        c = apply_rot(g, rot)
+        if c.shape == u.shape and np.array_equal(c, u):
+            return u, rot
+    return u, 0
+
+
 def upright(g):
     """Rotate by 0/90/180/270 so rows are horizontal and text reads left to right."""
     b = binarize(cv2.resize(g, None, fx=0.5, fy=0.5))
@@ -257,8 +275,43 @@ def ink(crop):
     return int((crop < 128).sum())
 
 
-def cell_crop(g, y0, y1, x0, x1, inset=3):
-    return g[max(0, y0 + inset):max(0, y1 - inset), max(0, x0 + inset):max(0, x1 - inset)]
+def cell_crop(g, y0, y1, x0, x1, inset=3, trim=False):
+    c = g[max(0, y0 + inset):max(0, y1 - inset), max(0, x0 + inset):max(0, x1 - inset)]
+    return tight_rows(c) if trim else c
+
+
+def tight_rows(c, margin=8):
+    """Tall cell: keep only the band of rows that holds the ink (full width, like a normal cell)."""
+    if c.size == 0:
+        return c
+    prof = (c < 140).sum(1)
+    on = prof > max(2, 0.01 * c.shape[1])
+    runs, start = [], None
+    for i, v in enumerate(list(on) + [False]):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            runs.append((start, i))
+            start = None
+    runs = [(a, b) for a, b in runs if b - a >= 6]          # thin runs = line remnants
+    if not runs:
+        return c
+    a, b = max(runs, key=lambda r: prof[r[0]:r[1]].sum())
+    return c[max(0, a - margin):min(c.shape[0], b + margin), :]
+
+
+def tight(c, margin=5):
+    """Crop to the ink (tall summary cells hold one short number; resizing the whole cell would shrink it)."""
+    if c.size == 0:
+        return c
+    ink_mask = c < 140
+    rows = np.where(ink_mask.sum(1) > 0)[0]
+    cols = np.where(ink_mask.sum(0) > 0)[0]
+    if len(rows) == 0 or len(cols) == 0:
+        return c
+    y0, y1 = max(0, rows[0] - margin), min(c.shape[0], rows[-1] + 1 + margin)
+    x0, x1 = max(0, cols[0] - margin), min(c.shape[1], cols[-1] + 1 + margin)
+    return c[y0:y1, x0:x1]
 
 
 def page_rows(g, k=None):
@@ -276,12 +329,15 @@ def page_rows(g, k=None):
         return [], {**info, "error": "no rows"}
     hs = sorted(y1 - y0 for y0, y1 in bands)
     med = hs[len(hs) // 2]
-    bands = [(y0, y1) for y0, y1 in bands if y1 - y0 <= 2.2 * med]
+    tall = {i for i, (y0, y1) in enumerate(bands) if y1 - y0 > 2.2 * med}      # summary rows (Total EVM / Postal / Total)
+    keepb = [i for i, (y0, y1) in enumerate(bands) if y1 - y0 <= 7 * med]
+    tall = {keepb.index(i) for i in tall if i in keepb}
+    bands = [bands[i] for i in keepb]
     thr_ink = max(6, int(0.004 * med * med))
     crops, where = [], []
     for r, (y0, y1) in enumerate(bands):
         for c, (x0, x1) in enumerate(cols):
-            cr = cell_crop(clean, y0, y1, x0, x1)
+            cr = cell_crop(clean, y0, y1, x0, x1, trim=r in tall)
             if ink(cr) >= thr_ink:
                 crops.append(cr)
                 where.append((r, c))
@@ -305,7 +361,19 @@ def page_rows(g, k=None):
         vals = [t for t, _, _ in cells]
         if sum(1 for v in vals if v) < max(5, len(keep) // 2):
             continue
-        row = fit_row(vals, k)
+        row = fit_row(vals, k) if r not in tall else None
+        if row is None and vals and (r in tall or not re.fullmatch(r"\d{1,4}[A-Z]?", vals[0] or "")):
+            sm = fit_row(["0"] + vals[1:], k)                  # total rows: exact reads only, no repair
+            if sm is not None and sm.get("total", 0) == 0:
+                sm = None
+            if sm is not None:                                  # "Total EVM votes" / "Postal" / "Total": label in cell 1
+                sm["ids"] = ["0"]
+                sm["flags"] = ["summary"]
+                sm["y"] = y0
+                rows.append(sm)
+                continue
+            if r in tall:
+                continue
         if row is None:
             row = repair(cells, k)
             if row is not None:
@@ -337,7 +405,7 @@ def header_names(g, ys, bands, cols):
         return []
     y_first = bands[0][0]
     above = [y for y in ys if y < y_first - 10]
-    y_top = above[-2] if len(above) >= 2 else max(0, y_first - 6 * (bands[0][1] - bands[0][0]))
+    y_top = above[-1] if above else max(0, y_first - 6 * (bands[0][1] - bands[0][0]))
     out = []
     for x0, x1 in cols:
         crop = g[y_top + 3:y_first - 3, x0 + 3:x1 - 3]
@@ -352,7 +420,7 @@ def header_names(g, ys, bands, cols):
     return out
 
 
-def repair(cells, k=None, max_try=4000):
+def repair(cells, k=None, max_try=4000, pairs=True):
     """Row whose checksums fail: try the alternatives of the least sure cells (one cell, then two) and keep the first combination
     that satisfies both Form 20 checksums. The two sums make a wrong repair unlikely; the AC column check tests it again."""
     vals = [t for t, _, _ in cells]
@@ -366,9 +434,12 @@ def repair(cells, k=None, max_try=4000):
             if r:
                 r["alt_cells"] = [i]
                 return r
-    for x in range(len(cand)):
-        for y in range(x + 1, len(cand)):
-            i, j = cand[x], cand[y]
+    if not pairs:
+        return None
+    low = [i for i in cand if cells[i][1] < 0.8]          # two-cell repairs only among unsure cells (two errors can cancel)
+    for x in range(len(low)):
+        for y in range(x + 1, len(low)):
+            i, j = low[x], low[y]
             for a in cells[i][2]:
                 for b in cells[j][2]:
                     v = list(vals)
@@ -389,8 +460,13 @@ def ocr_pdf(path, max_pages=400):
     from f20parse import page_text_meta
 
     tables, cur = [], None
+    rot = None
     for pno in range(1, min(n_pages(path), max_pages) + 1):
-        g = upright(render(path, pno))
+        raw = render(path, pno, dpi=DPI)
+        if rot is None or pno % 5 == 0:                         # orientation: page 1, then re-checked every 5th page
+            g, rot = upright_rot(raw)
+        else:
+            g = apply_rot(raw, rot)
         hdr = g[: g.shape[0] // 4]
         try:
             txt = pt.image_to_string(hdr, config="--psm 6")
@@ -415,7 +491,7 @@ def ocr_pdf(path, max_pages=400):
             cur["candidates"] = hn[lead:lead + cur["k"]]
         # a row whose ids are not a station number but the sums hold is a summary row (Total EVM / Postal / Total)
         for r in good:
-            if r["ids"] and r["ids"][0] in ("0",) and len(r["ids"]) == 1:
+            if "summary" in (r.get("flags") or []):
                 cur["summary"].append(r)
             else:
                 cur["rows"].append(r)
