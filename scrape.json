@@ -2,6 +2,7 @@
   "family": "form20",
   "about": "Form 20 (polling-station-wise election results) of every state and UT: result sheets from CEO/DEO sites into the bucket, then tabulated.",
   "setup": [
+    "dpkg -s tesseract-ocr poppler-utils >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr poppler-utils)",
     "pip install -r requirements.txt"
   ],
   "tasks": {
@@ -10,6 +11,10 @@
       "collect.py"
     ],
     "tabulate": [
+      "python",
+      "tabulate.py"
+    ],
+    "tabulate2": [
       "python",
       "tabulate.py"
     ]
