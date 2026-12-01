@@ -8,6 +8,10 @@
     "collect": [
       "python",
       "collect.py"
+    ],
+    "tabulate": [
+      "python",
+      "tabulate.py"
     ]
   }
 }

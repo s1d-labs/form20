@@ -23,6 +23,16 @@ PROJECTS = [
         "unit_label": "source", "record_label": "file",
         "items": [{"key": sid, "payload": {"source": sid}} for sid in ORDER],
     },
+    {
+        "name": f"{FAMILY}-tables",
+        "title": "Form 20 tables: each file of form20-files parsed (text, Excel) or OCR'd into polling-station rows",
+        "task": "tabulate",
+        "target": "bucket",                    # reads only the family's bucket, never the CEO sites
+        "env": {"FILES_PROJECT": f"{FAMILY}-files", "ALLOW_OCR": "0"},
+        "threads": 1, "max_workers": 16,
+        "unit_label": "file", "record_label": "AC table",
+        "items": [],                           # seeded from form20-files records (plan_tables.py)
+    },
 ]
 
 PROBES = []

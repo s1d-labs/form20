@@ -10,4 +10,5 @@ for p in PROJECTS:
                      expected_units=len(p["items"]), expected_records=0)
     set_pool(p["name"], FAMILY, p["task"], target=p["target"], env=p["env"], proxy=p.get("proxy"), threads=p.get("threads"),
              delay_ms=p.get("delay_ms"), max_workers=p.get("max_workers"))
-    print(p["name"], "queue:", seed_queue(p["name"], p["items"]))
+    if p["items"]:
+        print(p["name"], "queue:", seed_queue(p["name"], p["items"]))

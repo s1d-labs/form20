@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+from urllib.parse import unquote
 
 from scrape_hub_client import HubClient, LocalHub, stop_flag, timed_request
 
@@ -33,6 +34,18 @@ def kind_of(body):
         if head.startswith(m) or (m == b"%PDF" and m in body[:1024]):
             return ext, ct
     return None, None
+
+
+def text_layer(body):
+    """(digits in the text of the first 3 pages, page count) or (None, None). Scans give ~0 digits."""
+    try:
+        import io
+        import pdfplumber
+        with pdfplumber.open(io.BytesIO(body)) as pdf:
+            n = sum(len(re.findall(r"\d", p.extract_text() or "")) for p in pdf.pages[:3])
+            return n, len(pdf.pages)
+    except Exception:                                     # noqa: BLE001  broken xref etc.: decide later
+        return None, None
 
 
 def slug(s, n=60):
@@ -113,7 +126,11 @@ def run_item(hub, item, stop, max_files=None):
         return "done", None, 0
     hub.clear_failure("discover", src["id"]) if hasattr(hub, "clear_failure") else None
     ids = {f"{src['id']}/{file_id(r)}": r for r in refs}
-    known = set(hub.known(list(ids))) if hasattr(hub, "known") else set()
+    try:
+        known = set(hub.known(list(ids))) if hasattr(hub, "known") else set()
+    except Exception as e:                                       # noqa: BLE001  older/test hub: no skip list
+        print("known-records unavailable:", str(e)[:120], file=sys.stderr)
+        known = set()
     todo = [(rid, r) for rid, r in ids.items() if rid not in known]
     if max_files is not None:
         todo = todo[:max_files]
@@ -136,13 +153,18 @@ def run_item(hub, item, stop, max_files=None):
             hub.failure("file", rid, f"HTTP {status}, {len(body)} bytes, {(r.headers.get('content-type') if r is not None else '')}",
                         url=ref["url"])
             continue
-        name = slug(os.path.splitext(os.path.basename(re.sub(r"\?.*", "", ref["url"])))[0] if ref["method"] == "GET" else ref.get("text"))
+        base = unquote(os.path.basename(re.sub(r"\?.*", "", ref["url"])))
+        name = slug(os.path.splitext(base)[0] if ref["method"] == "GET" else ref.get("text"))
         if name in ("ViewFile", "DownLoadDocument", "file") or re.fullmatch(r"[A-Za-z0-9_-]{30,}", name or ""):
             name = slug(ref.get("text") or ref.get("row"), 40)
         path = f"files/{src['id']}/{name}-{rid.split('/')[-1]}.{ext}"
         up = hub.upload_many([(path, body, ctype)])[0]
+        text_digits = pages = None
+        if ext == "pdf":
+            text_digits, pages = text_layer(body)
         hub.record(rid, {**meta, "key": up.get("key", path), "path": path, "bytes": len(body), "sha256": up.get("sha256") or
-                         hashlib.sha256(body).hexdigest(), "ext": ext, "content_type": r.headers.get("content-type")})
+                         hashlib.sha256(body).hexdigest(), "ext": ext, "content_type": r.headers.get("content-type"),
+                         "text_digits": text_digits, "pages": pages})
         hub.metric("files_saved")
         got += 1
         time.sleep(max(1.0, hub.settings.get("delay_ms", 1000) / 1000))

@@ -52,8 +52,8 @@ SOURCES = [
     S("ga-ls2024", "Goa", "LS2024", "custom", fn="goa", election_value="ELEPC16042024-1:PC:Y"),
     S("ga-ae2022", "Goa", "AE2022", "custom", fn="goa", election_value="ELEMUN20010222-1:AC:Y"),
     # --- Gujarat (one results page for every election; filter by the section heading)
-    S("gj-ae2022", "Gujarat", "AE2022", "custom", fn="gujarat", want=r"(vidhan|assembly|legislative).{0,40}2022|2022.{0,40}(vidhan|assembly|legislative)"),
-    S("gj-ls2024", "Gujarat", "LS2024", "custom", fn="gujarat", want=r"(lok\s*sabha|parliament).{0,40}2024|2024.{0,40}(lok\s*sabha|parliament)"),
+    S("gj-ae2022", "Gujarat", "AE2022", "custom", fn="gujarat", year="2022", house="AE"),
+    S("gj-ls2024", "Gujarat", "LS2024", "custom", fn="gujarat", year="2024", house="LS"),
     # --- Haryana (JSON API)
     S("hr-ae2024", "Haryana", "AE2024", "custom", fn="haryana", election_type=3, year="2024"),
     S("hr-ls2024", "Haryana", "LS2024", "custom", fn="haryana", election_type=2, year="2024"),
@@ -316,31 +316,30 @@ def haryana(get, post, src, log):
 
 
 def gujarat(get, post, src, log):
-    """The results page lists every election in sections; keep ViewFile links whose section heading matches `want`."""
+    """One results page with an accordion per election: heading = year, table head says Assembly or Parliament."""
     url = "https://ceo.gujarat.gov.in/Home/ElectionResult"
     r = get(url)
     if r is None or r.status_code != 200:
         raise RuntimeError("Gujarat results page did not load")
     soup = BeautifulSoup(r.text, "html.parser")
     out = {}
-    for a in soup.find_all("a", href=True):
-        u = clean_url(url, a["href"])
-        if not u or "ViewFile" not in u:
+    for acc in soup.select("div.acc-content"):
+        sib = acc.find_previous_sibling()
+        year = " ".join((sib.get_text(" ") if sib else "").split())
+        thead = acc.find("thead")
+        th = " ".join(thead.get_text(" ").split()) if thead else ""
+        is_pc = "parliament" in th.lower()
+        if year != src["year"] or is_pc != (src["house"] == "LS") or "bye" in th.lower():
             continue
-        heads = []
-        for el in a.find_all_previous(["h1", "h2", "h3", "h4", "h5", "button", "th", "caption", "legend"], limit=6):
-            heads.append(" ".join(el.get_text(" ").split()))
-        sect = " || ".join(heads)
-        card = a.find_parent(["div"], class_=re.compile("card|panel|tab-pane|collapse|accordion", re.I))
-        ctx = (card.get("id", "") + " " + " ".join(card.get_text(" ").split())[:300]) if card else ""
-        if not (_match(src["want"], sect) or _match(src["want"], ctx)):
-            continue
-        tr = a.find_parent("tr")
-        row = " ".join(tr.get_text(" ").split())[:400] if tr else ""
-        out.setdefault(u, {"url": u, "method": "GET", "data": None, "text": " ".join(a.get_text(" ").split()), "row": row,
-                           "section": sect[:300]})
+        for a in acc.find_all("a", href=True):
+            u = clean_url(url, a["href"])
+            if not u or "ViewFile" not in u:
+                continue
+            tr = a.find_parent("tr")
+            row = " ".join(tr.get_text(" ").split())[:400] if tr else ""
+            out.setdefault(u, {"url": u, "method": "GET", "data": None, "text": row[:120], "row": row, "section": f"{year} | {th[:100]}"})
     if not out:
-        raise RuntimeError("Gujarat: no ViewFile link matched the section filter")
+        raise RuntimeError("Gujarat: no ViewFile link in the wanted section")
     return list(out.values())
 
 
