@@ -37,6 +37,10 @@
     "tabulate7": [
       "python",
       "tabulate.py"
+    ],
+    "tabulate8": [
+      "python",
+      "tabulate.py"
     ]
   }
 }

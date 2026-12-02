@@ -597,7 +597,7 @@ def ocr_pdf(path, max_pages=400):
             cur = {**meta, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None, "ocr": []}
         rows, info = page_rows(g, cur["k"], transpose=tr)
         okn = sum(1 for r in rows if "votes" in r)
-        if not tr and len(rows) >= 5 and okn < 0.7 * len(rows):     # weak page: try other readings, keep the best
+        if len(rows) >= 5 and okn < 0.7 * len(rows):                # weak page: try other readings, keep the best
             for mode in ("local", "thin", "dewarp"):
                 try:
                     if mode == "local":
@@ -614,6 +614,8 @@ def ocr_pdf(path, max_pages=400):
                 n2 = sum(1 for r in r2 if "votes" in r)
                 if n2 > okn:
                     rows, info, okn = r2, {**i2, "mode": mode}, n2
+                    if tr and n2 >= 5:                          # a straight reading beats the transposed guess: keep it
+                        tr = False
                 if okn >= 0.9 * len(rows):
                     break
         if cur["k"] is None:
@@ -661,11 +663,17 @@ def fit_row(vals, k=None):
         rest = [int(x) if x else 0 for x in toks[lead:]]
         while rest and rest[-1] == 0 and len(rest) > 4 and not toks[-1]:
             rest = rest[:-1]
+        if sum(1 for x in toks[lead:] if x) < max(3, (len(toks) - lead) // 2):
+            continue                                            # mostly blank cells: 0 = 0 proves nothing
         sp = split_row(rest, k)
         if sp:
             votes, d = sp
+            if not d.get("total"):
+                continue                                        # a station row with no votes at all: not trusted
             return {"ids": ids, "votes": votes, **d}
     return None
+
+
 def fix_one(vals, k=None):
     """One vote cell misread: when total = valid + rejected + NOTA holds, set the single cell that makes sum(votes) = valid.
     Only used when exactly one cell differs between two independent readings is not available; we try each cell and accept only
