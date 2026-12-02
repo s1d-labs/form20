@@ -49,6 +49,10 @@
     "collect3": [
       "python",
       "collect.py"
+    ],
+    "tabulate9": [
+      "python",
+      "tabulate.py"
     ]
   }
 }

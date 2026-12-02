@@ -215,11 +215,41 @@ def prep_cell(im):
     return (255 - im).astype(np.float32) / 255.0
 
 
+SECOND_DIR = Path(__file__).resolve().parent / "models" / "second"
+_SESS2 = None
+
+
 def read_cells(crops):
-    """[grey crop] -> [(text, confidence)] with one batched CRNN pass (CTC greedy)."""
+    """[grey crop] -> [(text, confidence, alternatives)]. The main reader decides; a second reader (other training data),
+    when present, adds its reading as the first alternative, so a row that fails its checksums can take it."""
+    global _SESS2
+    out = _read_cells(crops, reader())
+    if (SECOND_DIR / "digits.onnx").exists() and out:
+        if _SESS2 is None:
+            import json
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = 2
+            _SESS2 = (ort.InferenceSession(str(SECOND_DIR / "digits.onnx"), so, providers=["CPUExecutionProvider"]),
+                      json.load(open(SECOND_DIR / "charset.json")))
+        out2 = _read_cells(crops, _SESS2)
+        merged = []
+        for (t, c, alts), (t2, c2, alts2) in zip(out, out2):
+            extra = [x for x in [t2] + alts2 if x and x != t and re.fullmatch(r"\d{1,7}", x)]
+            seen, al = set(), []
+            for x in extra + alts:
+                if x not in seen:
+                    seen.add(x)
+                    al.append(x)
+            merged.append((t, c if t == t2 else min(c, 0.79), al[:8]))  # disagreement = unsure (pair repairs allowed)
+        out = merged
+    return out
+
+
+def _read_cells(crops, model):
     if not crops:
         return []
-    sess, chars = reader()
+    sess, chars = model
     ims = [prep_cell(c) for c in crops]
     out = [None] * len(ims)
     order = sorted(range(len(ims)), key=lambda i: ims[i].shape[1])
