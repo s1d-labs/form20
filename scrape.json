@@ -45,6 +45,10 @@
     "collect2": [
       "python",
       "collect.py"
+    ],
+    "collect3": [
+      "python",
+      "collect.py"
     ]
   }
 }

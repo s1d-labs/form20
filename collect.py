@@ -82,8 +82,8 @@ class Fetcher:
             time.sleep(5 * (i + 1))
         return r
 
-    def get(self, url, headers=None):
-        r = self.req("GET", url, headers=headers, timeout=(15, 60), tries=2)   # index pages: do not hang on a slow site
+    def get(self, url, headers=None, timeout=(15, 60)):
+        r = self.req("GET", url, headers=headers, timeout=timeout, tries=2)   # index pages: do not hang on a slow site
         if r is not None and "html" in r.headers.get("content-type", "html"):
             net.text_of(r)
         return r
@@ -111,8 +111,8 @@ def run_item(hub, item, stop, max_files=None):
     fx.pages = []
     orig_get = fx.get
 
-    def get(url, headers=None):
-        r = orig_get(url, headers=headers)
+    def get(url, headers=None, timeout=(15, 60)):
+        r = orig_get(url, headers=headers, timeout=timeout)
         if r is not None and r.status_code == 200 and "html" in r.headers.get("content-type", "html"):
             fx.pages.append((url, r.text))
         return r
