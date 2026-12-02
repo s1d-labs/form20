@@ -14,6 +14,8 @@ import cv2
 import numpy as np
 import pytesseract
 
+cv2.setNumThreads(1)          # many worker processes per box: one thread each (default = one per core per process)
+
 from f20parse import split_row, PSNUM
 
 DIGITS = "-c tessedit_char_whitelist=0123456789"
