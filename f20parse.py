@@ -225,6 +225,14 @@ def parse_pdf_text(path):
                 toks = [w["text"] for w in ln]
                 if any("|" in t for t in toks):          # "1913|185519": two cells printed without a gap
                     toks = [p for t in toks for p in t.split("|") if p]
+                if sum(1 for t in toks if NUM.match(t.replace(",", ""))) >= 6:
+                    # stray marks inside a number row: rotated "No." label (".oN"), lone "." or ":", a quote before a digit
+                    junk = [t for t in toks if re.fullmatch(r"[.:;'`,]+|\.?oN\.?|No\.?", t)]
+                    if junk:
+                        keep = [i for i, t in enumerate(toks) if t not in junk]
+                        toks = [toks[i].strip("'`") for i in keep]
+                        ln = [ln[i] for i in keep] if len(ln) == len(keep) + len(junk) else ln
+                    toks = [t.lstrip("'`") if re.fullmatch(r"['`]\d+", t) else t for t in toks]
                 if "Page" in toks:                       # footer "Page N" printed on the last row's line
                     j = toks.index("Page")
                     toks = toks[:j] + toks[j + 2:]
