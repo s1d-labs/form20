@@ -67,7 +67,8 @@ ROTS = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTA
 
 
 def apply_rot(g, rot):
-    return g if not ROTS.get(rot) else cv2.rotate(g, ROTS[rot])
+    code = ROTS.get(rot)                                    # ROTATE_90_CLOCKWISE is 0: test for None, not for truth
+    return g if code is None else cv2.rotate(g, code)
 
 
 def upright_rot(g):
