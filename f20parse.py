@@ -13,8 +13,8 @@ NUM = re.compile(r"^\d{1,7}$")
 PSNUM = re.compile(r"^\d{1,4}[A-Za-z]{0,2}(\(\w+\))?$")
 TAILS = [("valid", "rejected", "nota", "total", "tendered"), ("valid", "nota", "total", "tendered"),
          ("valid", "rejected", "nota", "total"), ("valid", "nota", "total")]
-AC_RE = re.compile(r"Name\s+of\s+Assembly\s*(?:Constituency)?\s*/?\s*(?:segment)?\s*[.:…\s]*\s*(\d{1,3})\s*[-–—.]\s*([^\n]+?)"
-                   r"(?:\s+Assembly(?:\s+Election|\s+Constituency|\s+Segment)?|\s*$)", re.I)
+AC_RE = re.compile(r"Name\s+of\s+Assembly\s*(?:Constituency)?\s*/?\s*(?:segment)?\s*[-–.:…\s]*\s*(\d{1,3})\s*[-–—.]?\s*([^\n]+?)"
+                   r"(?:\s+Assembly(?:\s+Election|\s+Constituency|\s+Segment)?|\s*(?=\n|$))", re.I)
 ELECTORS_RE = re.compile(r"Total\s+No\.?\s*of\s+Electors[^\n]*?[.:…\s]+(\d[\d,]{2,})", re.I)
 PC_RE = re.compile(r"Name\s+of\s+(?:Parliamentary|Parliament)\s+Constituency[^\n]*?[.:…\s]+(\d{1,3})\s*[-–—.]\s*([^\n]+)", re.I)
 KIND_RE = re.compile(r"ELECTION\s+TO\s+THE\s+(HOUSE\s+OF\s+(THE\s+)?PEOPLE|HOUSE\s+OF\s+PARLIAMENT|LEGISLATIVE\s+ASSEMBLY)[^\n]*", re.I)
@@ -72,14 +72,20 @@ def _split(nums, k=None):
 def parse_numeric_line(tokens, k=None):
     """tokens of one text line -> dict(ps..., votes, valid, ...) or None. Leading 1-3 tokens are the station id(s)."""
     toks = [t.replace(",", "") for t in tokens if t not in ("|",)]
-    if (toks and len(toks[0]) % 2 == 0 and len(toks[0]) >= 2 and toks[0][:len(toks[0]) // 2] == toks[0][len(toks[0]) // 2:]
-            and (len(toks) < 2 or toks[1] != toks[0])):          # "11 11 ..." is serial 11 + station 11, not "1" + "1"
+    variants = [toks]
+    if toks and len(toks[0]) % 2 == 0 and len(toks[0]) >= 2 and toks[0][:len(toks[0]) // 2] == toks[0][len(toks[0]) // 2:]:
         h = len(toks[0]) // 2                              # serial and station number printed touching: "100100"
-        toks = [toks[0][:h], toks[0][h:]] + toks[1:]
+        variants.append([toks[0][:h], toks[0][h:]] + toks[1:])   # tried only when the line as printed does not fit
+    if toks and re.fullmatch(r"\d{2,8}[A-Za-z]{1,2}", toks[0]):      # serial + auxiliary station touching: "156150A"
+        for i in range(1, len(re.match(r"\d+", toks[0]).group())):
+            a, b = toks[0][:i], toks[0][i:]
+            if PSNUM.match(b) and not b.startswith("0"):
+                variants.append([a, b] + toks[1:])
     for fallbacks in (False, True):                      # standard layouts for every id count before odd layouts
-        row = _numeric_line(toks, k, fallbacks)
-        if row:
-            return row
+        for v in variants:
+            row = _numeric_line(v, k, fallbacks)
+            if row:
+                return row
     return None
 
 
@@ -217,6 +223,8 @@ def parse_pdf_text(path):
             first = None
             for i, ln in enumerate(lines):
                 toks = [w["text"] for w in ln]
+                if any("|" in t for t in toks):          # "1913|185519": two cells printed without a gap
+                    toks = [p for t in toks for p in t.split("|") if p]
                 if "Page" in toks:                       # footer "Page N" printed on the last row's line
                     j = toks.index("Page")
                     toks = toks[:j] + toks[j + 2:]

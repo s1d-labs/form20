@@ -130,8 +130,9 @@ def main():
                 hub.failure("needs-ocr", item["key"], note or "no usable text layer")
                 hub.complete([item["key"]], "done", fetched=0)
                 continue
+            run_at = int(time.time())                       # build_tables keeps only each file's newest run
             for i, t in enumerate(tables):
-                hub.record(f"{item['key']}#{i}", table_record(meta, method, i, t))
+                hub.record(f"{item['key']}#{i}", table_record(meta, method, i, t) | {"tab_at": run_at, "n_tables": len(tables)})
             if method == "ocr" and os.environ.get("DUMP_CROPS") == "1":
                 export_samples(hub, item["key"])
             hub.metric(f"method_{method}")
