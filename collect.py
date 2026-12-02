@@ -121,6 +121,10 @@ def run_item(hub, item, stop, max_files=None):
     try:
         refs = discover(get, fx.post, src, log=logs.append)
     except Exception as e:                                   # noqa: BLE001  discovery failed: retry later, a few times
+        try:
+            save_index(hub, src["id"], fx)                   # keep what the site answered, to see why
+        except Exception:                                    # noqa: BLE001
+            pass
         hub.failure("discover", src["id"], f"{type(e).__name__}: {e}"[:300])
         return "failed", f"discover: {type(e).__name__}: {e}"[:200], 0
     save_index(hub, src["id"], fx)

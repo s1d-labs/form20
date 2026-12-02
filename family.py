@@ -10,13 +10,13 @@ FAMILY = json.loads((Path(__file__).parent / "scrape.json").read_text())["family
 # small single-file sources first, so a check run (`scrape-check --items 2`) is quick
 FIRST = ["mz-ls2024-p2", "tr-ls2024-p2"]
 ORDER = FIRST + [s["id"] for s in SOURCES if s["id"] not in FIRST]
-DIRECT = ["up-ls2024", "up-ae2022", "an-ls2024"]
+DIRECT = ["up-ls2024", "up-ae2022", "an-ls2024", "gj-ae2022", "gj-ls2024", "tg-ae2023", "nl-ae2023", "nl-ls2024-p2"]
 
 PROJECTS = [
     {
         "name": f"{FAMILY}-files",
         "title": "Form 20 files (all India): CEO/DEO result sheets into the bucket, one record per file",
-        "task": "collect",
+        "task": "collect2",                    # new name = running jobs fetch the current code
         "target": "ceo-sites",                 # many hosts; one worker per source, sequential downloads inside it
         "env": {},
         "proxy": "IN",                         # most CEO sites are .gov.in / .nic.in: run from Indian IPs
@@ -28,7 +28,7 @@ PROJECTS = [
         # sources whose sites did not answer through the Indian proxies: try GitHub's runners directly
         "name": f"{FAMILY}-files-direct",
         "title": "Form 20 files, sources fetched without the proxy (sites that refuse the proxy IPs)",
-        "task": "collect",
+        "task": "collect2",
         "target": "ceo-sites-direct",
         "env": {},
         "threads": 1, "delay_ms": 1500, "max_workers": 4,

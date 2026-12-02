@@ -41,6 +41,10 @@
     "tabulate8": [
       "python",
       "tabulate.py"
+    ],
+    "collect2": [
+      "python",
+      "collect.py"
     ]
   }
 }
