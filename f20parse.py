@@ -159,15 +159,21 @@ def candidate_names(lines, first_row_idx, vote_xs):
 
 
 AC_RE2 = re.compile(r"Name\s+of\s+the\s+Assembly\s+Constituency\s*[:.]\s*(\d{1,3})\s*[.\-–]\s*([^\n]+)", re.I)
+# Kruti Dev (Hindi) header of UP sheets: "fo/kku lHkk [k.M dk uke (...) 302&..." or "... la[;k o uke&101& ..." (विधान सभा ... नाम)
+AC_KRUTI = re.compile(r"fo/kku\s*lHkk[^\n]{0,100}?uke[^\n]{0,90}?(?<!\d)(\d{1,3})(?=\s*[&'A-Za-z])")
 ELECTORS_RE2 = re.compile(r"Total\s+No\.?\s*of\s+Electors[^\n:]*:\s*(\d[\d,]{2,})", re.I)
 
 
 def page_text_meta(text):
     m = AC_RE.search(text) or AC_RE2.search(text)
+    if not m:
+        mk = AC_KRUTI.search(text)
+        if mk and 1 <= int(mk.group(1)) <= 403:
+            m = mk
     e = ELECTORS_RE.search(text) or ELECTORS_RE2.search(text)
     p = PC_RE.search(text)
     k = KIND_RE.search(text)
-    return {"ac_no": int(m.group(1)) if m else None, "ac_name": m.group(2).strip(" .") if m else None,
+    return {"ac_no": int(m.group(1)) if m else None, "ac_name": m.group(2).strip(" .") if m and m.re is not AC_KRUTI else None,
             "electors": int(e.group(1).replace(",", "")) if e else None,
             "pc_no": int(p.group(1)) if p else None, "pc_name": p.group(2).strip(" .") if p else None,
             "kind": k.group(0).strip() if k else None}
