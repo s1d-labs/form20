@@ -32,7 +32,7 @@ def text_ok(tables):
 
 def tabulate_file(path, ext, allow_ocr=True):
     """-> (method, tables, note)"""
-    if ext in ("xls", "xlsx"):
+    if ext in ("xls", "xlsx") or open(path, "rb").read(2) == b"PK":
         return "xls", f20parse.parse_xls(path), None
     tables = []
     try:

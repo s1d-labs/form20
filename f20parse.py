@@ -254,12 +254,64 @@ def has_text(path, min_chars=200):
 
 # ------------------------------------------------------------------ Excel (UP AE 2022 layout and similar)
 
+class _Cell:
+    def __init__(self, v):
+        self.value = "" if v is None else v
+
+
+class _Sheet:
+    """The few xlrd sheet methods parse_xls uses, over an openpyxl worksheet (.xlsx files)."""
+    def __init__(self, ws):
+        self.name = ws.title
+        self._rows = [[c for c in r] for r in ws.iter_rows(values_only=True)]
+        self.nrows = len(self._rows)
+        self.ncols = max((len(r) for r in self._rows), default=0)
+
+    def row(self, r):
+        return [_Cell(v) for v in self._rows[r]]
+
+    def row_values(self, r):
+        return [("" if v is None else (float(v) if isinstance(v, int) else v)) for v in self._rows[r]]
+
+
+class _Book:
+    def __init__(self, sheets):
+        self._s = sheets
+
+    def sheets(self):
+        return self._s
+
+
+def open_book(path):
+    with open(path, "rb") as f:
+        head = f.read(4)
+    if head.startswith(b"PK"):
+        import openpyxl
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        return _Book([_Sheet(ws) for ws in wb.worksheets])
+    import xlrd
+    return xlrd.open_workbook(path)
+
+
+def _num(x):
+    """A count from a spreadsheet cell: 12, 12.0, '12', '6+1' (= 7); None when empty or not a number."""
+    if isinstance(x, (int, float)):
+        return int(x)
+    t = str(x).strip()
+    if t in ("", "-"):
+        return None
+    if re.fullmatch(r"\d+(\s*\+\s*\d+)+", t):
+        return sum(int(p) for p in re.split(r"\s*\+\s*", t))
+    try:
+        return int(float(t))
+    except ValueError:
+        return None
+
+
 def parse_xls(path):
     """Workbook with one sheet per AC (UP 2022): header rows, then rows AC | PS no | PS name | electors | turnout M F O T | ...
     | per candidate: S.No | party | votes. Returns AC tables like parse_pdf_text (plus turnout by gender)."""
-    import xlrd
-
-    book = xlrd.open_workbook(path)
+    book = open_book(path)
     out = []
     for sh in book.sheets():
         if sh.nrows < 6:
@@ -294,13 +346,13 @@ def parse_xls(path):
                 continue
             try:
                 ps = str(v[1]).rstrip("0").rstrip(".") if isinstance(v[1], float) else str(v[1])
-                votes = [int(float(v[j] or 0)) for j in votes_cols]
+                votes = [_num(v[j]) or 0 for j in votes_cols]
             except (ValueError, IndexError):
                 continue
             for j in votes_cols:
                 if v[j - 1] and j not in party_by_col:
                     party_by_col[j] = str(v[j - 1])
-            num = lambda x: int(float(x)) if str(x).strip() not in ("", "-") else None
+            num = _num
             rows.append({"ids": [ps], "ps_name_raw": str(v[2]), "electors": num(v[3]), "turnout_m": num(v[4]),
                          "turnout_f": num(v[5]), "turnout_o": num(v[6]), "turnout": num(v[7]), "col8": num(v[8]),
                          "col9": num(v[9]), "votes": votes, "valid": sum(votes)})
