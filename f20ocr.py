@@ -688,6 +688,11 @@ def ocr_pdf(path, max_pages=400, source=""):
 
 
 def fit_row(vals, k=None):
+    """Standard layouts for every id count first, then the odd layouts (NOTA twice, NOTA inside the votes)."""
+    return _fit_row(vals, k, False) or _fit_row(vals, k, True)
+
+
+def _fit_row(vals, k=None, fallbacks=True):
     """Cell strings of one grid row -> parsed row when a split makes the checksums hold."""
     toks = [v for v in vals]
     while toks and not toks[0]:
@@ -707,7 +712,7 @@ def fit_row(vals, k=None):
             rest = rest[:-1]
         if sum(1 for x in toks[lead:] if x) < max(3, (len(toks) - lead) // 2):
             continue                                            # mostly blank cells: 0 = 0 proves nothing
-        sp = split_row(rest, k)
+        sp = split_row(rest, k, fallbacks)
         if sp:
             votes, d = sp
             if not d.get("total"):

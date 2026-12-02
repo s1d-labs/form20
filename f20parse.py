@@ -27,10 +27,12 @@ TAILS_NOTA_IN = [("valid", "rejected", "total", "tendered"), ("valid", "rejected
 TAIL_NOTA_TWICE = ("nota0", "valid", "rejected", "nota", "total", "tendered")   # Punjab: NOTA also right after the candidates
 
 
-def split_row(nums, k=None):
+def split_row(nums, k=None, fallbacks=True):
     """nums: ints after the polling-station id(s). -> (votes, tail dict) when a tail layout makes the checksums hold.
     Last resort: NOTA printed as the last candidate row/column (Haryana LS), so valid + rejected = total."""
     best = _split(nums, k)
+    if not fallbacks:
+        return best
     if best is None and len(nums) >= 8:
         votes, d = nums[:-6], dict(zip(TAIL_NOTA_TWICE, nums[-6:]))
         if ((k is None or len(votes) == k) and d["nota0"] == d["nota"] and sum(votes) == d["valid"]
@@ -70,9 +72,18 @@ def _split(nums, k=None):
 def parse_numeric_line(tokens, k=None):
     """tokens of one text line -> dict(ps..., votes, valid, ...) or None. Leading 1-3 tokens are the station id(s)."""
     toks = [t.replace(",", "") for t in tokens if t not in ("|",)]
-    if toks and len(toks[0]) % 2 == 0 and len(toks[0]) >= 2 and toks[0][:len(toks[0]) // 2] == toks[0][len(toks[0]) // 2:]:
+    if (toks and len(toks[0]) % 2 == 0 and len(toks[0]) >= 2 and toks[0][:len(toks[0]) // 2] == toks[0][len(toks[0]) // 2:]
+            and (len(toks) < 2 or toks[1] != toks[0])):          # "11 11 ..." is serial 11 + station 11, not "1" + "1"
         h = len(toks[0]) // 2                              # serial and station number printed touching: "100100"
         toks = [toks[0][:h], toks[0][h:]] + toks[1:]
+    for fallbacks in (False, True):                      # standard layouts for every id count before odd layouts
+        row = _numeric_line(toks, k, fallbacks)
+        if row:
+            return row
+    return None
+
+
+def _numeric_line(toks, k, fallbacks):
     for lead in (1, 2, 3):
         if len(toks) <= lead + 3:
             break
@@ -88,7 +99,7 @@ def parse_numeric_line(tokens, k=None):
                 continue
         nums = [int(x) for x in rest]
         for extra in ((0, 1, 2) if name or k else (0,)):  # an electors column (or a number ending the name) before the votes
-            sp = split_row(nums[extra:], k)
+            sp = split_row(nums[extra:], k, fallbacks)
             if sp:
                 votes, d = sp
                 row = {"ids": ids, "votes": votes, **d}
@@ -157,18 +168,27 @@ def page_text_meta(text):
 
 
 def drop_footer(page):
-    """Remove the 'Page N' footer characters (ENCORE prints them over the last table row)."""
-    cs = page.chars
+    """Remove the 'Page N' footer characters (ENCORE prints them over the last table row, and in some files its letters are
+    interleaved with the row's digits in the character stream). Found by geometry: chars of one font, size and baseline,
+    sorted by x, reading 'Page', plus the digits right after it."""
+    groups = {}
+    for c in page.chars:
+        groups.setdefault((c["fontname"], round(c["size"], 1), round(c["top"])), []).append(c)
     bad = set()
-    for i in range(len(cs) - 3):
-        if "".join(c["text"] for c in cs[i:i + 4]) == "Page" and len({round(c["top"]) for c in cs[i:i + 4]}) == 1:
-            font, size, top = cs[i]["fontname"], round(cs[i]["size"], 1), round(cs[i]["top"])
-            bad.update(id(c) for c in cs[i:i + 4])
-            for c in cs[i + 4:i + 10]:
-                if c["text"].isdigit() and c["fontname"] == font and round(c["size"], 1) == size and abs(round(c["top"]) - top) <= 1:
-                    bad.add(id(c))
-                elif c["text"].strip():
-                    break
+    for (font, size, top), cs in groups.items():
+        cs = sorted(cs, key=lambda c: c["x0"])
+        txt = "".join(c["text"] for c in cs)
+        j = txt.find("Page")
+        while j >= 0:
+            bad.update(id(c) for c in cs[j:j + 4])
+            k = j + 4
+            while k < len(cs) and cs[k]["text"].strip() == "":
+                bad.add(id(cs[k]))                                 # the footer's space splits the row's numbers otherwise
+                k += 1
+            while k < len(cs) and cs[k]["text"].isdigit() and cs[k]["x0"] - cs[k - 1]["x1"] < 2 * size:
+                bad.add(id(cs[k]))
+                k += 1
+            j = txt.find("Page", j + 4)
     if not bad:
         return page
     return page.filter(lambda o: id(o) not in bad)
