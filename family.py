@@ -16,7 +16,7 @@ PROJECTS = [
     {
         "name": f"{FAMILY}-files",
         "title": "Form 20 files (all India): CEO/DEO result sheets into the bucket, one record per file",
-        "task": "collect3",                    # new name = running jobs fetch the current code
+        "task": "collect4",                    # new name = running jobs fetch the current code
         "target": "ceo-sites",                 # many hosts; one worker per source, sequential downloads inside it
         "env": {},
         "proxy": "IN",                         # most CEO sites are .gov.in / .nic.in: run from Indian IPs
@@ -28,7 +28,7 @@ PROJECTS = [
         # sources whose sites did not answer through the Indian proxies: try GitHub's runners directly
         "name": f"{FAMILY}-files-direct",
         "title": "Form 20 files, sources fetched without the proxy (sites that refuse the proxy IPs)",
-        "task": "collect3",
+        "task": "collect4",
         "target": "ceo-sites-direct",
         "env": {},
         "threads": 1, "delay_ms": 1500, "max_workers": 4,

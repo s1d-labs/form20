@@ -196,7 +196,10 @@ def main():
             status, err, got = run_item(hub, item, stop)
             if status == "failed" and err and err.startswith("discover") and item.get("attempts", 0) >= 4:
                 status = "done"                                    # leave it in failures for a person; stop retrying
-            hub.complete([item["key"]], status, error=err, fetched=got)
+            if err:
+                hub.complete([item["key"]], status, error=err, fetched=got)
+            else:                                              # the hub refuses error=null
+                hub.complete([item["key"]], status, fetched=got)
         hub.close()
     except BaseException as e:
         hub.close("failed", f"{type(e).__name__}: {e}"[:200])
