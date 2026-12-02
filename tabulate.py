@@ -108,11 +108,17 @@ def main():
                 url = hub.read_urls(proj, [key])[key]
                 with tempfile.TemporaryDirectory() as d:
                     f = os.path.join(d, "f." + meta["ext"])
-                    for attempt in range(4):
-                        r = s.get(url, timeout=(30, 600))
-                        if r.status_code == 200:
-                            break
-                        time.sleep(5 * (attempt + 1))
+                    r = None
+                    for attempt in range(6):
+                        try:
+                            r = s.get(url, timeout=(30, 600))
+                            if r.status_code == 200:
+                                break
+                        except requests.RequestException:          # cut-off downloads from a busy bucket: wait, retry
+                            r = None
+                        time.sleep(10 * (attempt + 1))
+                    if r is None:
+                        raise RuntimeError("bucket download failed 6 times")
                     r.raise_for_status()
                     open(f, "wb").write(r.content)
                     method, tables, note = tabulate_file(f, meta["ext"], allow_ocr)
