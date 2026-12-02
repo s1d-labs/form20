@@ -391,7 +391,24 @@ def column_shifts(hor, cols, ys, max_shift, ref_col=None):
     return out
 
 
+def weak_pass(r):
+    """Checksums that hold by themselves: fewer than 3 candidates read, votes for fewer than 2, or no total."""
+    v = r.get("votes") or []
+    return not r.get("total") or len(v) < 3 or sum(1 for x in v if x) < 2
+
+
 def page_rows(g, k=None, transpose=False, local=False, vthr=0.25, names=False):
+    """_page_rows with the false passes turned back into unread rows."""
+    rows, info = _page_rows(g, k, transpose, local, vthr, names)
+    for r in rows:
+        if "votes" in r and weak_pass(r):
+            keep = {"raw": r.get("cells") or r.get("raw"), "conf": None, "flags": ["checksum", "weak_pass"], "y": r.get("y")}
+            r.clear()
+            r.update(keep)
+    return rows, info
+
+
+def _page_rows(g, k=None, transpose=False, local=False, vthr=0.25, names=False):
     """Upright grey page -> (rows, info). Grid cells read by the CRNN; rows checked with the Form 20 checksums.
     transpose=True: polling stations run as columns, candidates as rows (Haryana LS 2024 layout)."""
     g, ang = deskew(g)
@@ -584,7 +601,7 @@ def dewarp(g):
         return cv2.imread(str(out), cv2.IMREAD_GRAYSCALE)
 
 
-def choose_layout(raw):
+def choose_layout(raw, need=3, counts=False):
     """(rotation, transpose) with the most rows that pass the checksums on this page; (None, False) when nothing passes
     (a cover page: decide on the next page)."""
     best, pick = 0, (None, False)
@@ -600,12 +617,19 @@ def choose_layout(raw):
                 best, pick = n, (rot, tr)
         if best >= 8 and rot == 0:                              # the page as rendered already reads well
             break
-    if best < 3:                                                # a chance pass or two decides nothing
-        return (None, False)
-    return pick
+    if best < need:                                             # a chance pass or two decides nothing
+        best, pick = 0, (None, False)
+    return (pick, best) if counts else pick
 
 
 PHOTO_SOURCES = ("rj-", "sk-", "mp-ae")           # photographed (curved) sheets: worth the costly fallbacks
+
+
+def _header_text(pt, g):
+    try:
+        return pt.image_to_string(g[: g.shape[0] // 4], config="--psm 6")
+    except Exception:                                             # noqa: BLE001
+        return ""
 
 
 def ocr_pdf(path, max_pages=400, source=""):
@@ -618,6 +642,7 @@ def ocr_pdf(path, max_pages=400, source=""):
     tr = False
     tries = 0
     import collections
+    misses = 0                                                  # weak pages in a row where no other direction read better
     fb = {"pages": 0, "wins": collections.Counter()}           # fallbacks that never win on this file stop being tried
     for pno in range(1, min(n_pages(path), max_pages) + 1):
         raw = render(path, pno, dpi=DPI)
@@ -625,18 +650,43 @@ def ocr_pdf(path, max_pages=400, source=""):
             tries += 1
             rot, tr = choose_layout(raw)
         g = apply_rot(raw, rot or 0)
-        hdr = g[: g.shape[0] // 4]
-        try:
-            txt = pt.image_to_string(hdr, config="--psm 6")
-        except Exception:                                         # noqa: BLE001
-            txt = ""
-        meta = page_text_meta(txt)
+        meta = page_text_meta(_header_text(pt, g))
         if cur is None or (meta["ac_no"] and meta["ac_no"] != cur["ac_no"]):
             if cur:
                 tables.append(cur)
             cur = {**meta, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None, "ocr": []}
         rows, info = page_rows(g, cur["k"], transpose=tr, names=not cur["candidates"])
         okn = sum(1 for r in rows if "votes" in r)
+        if okn < max(5, 0.4 * len(rows)) and misses < 4:            # the layout came from a cover page, or this page lies differently
+            (r2, t2), n2 = choose_layout(raw, need=5, counts=True)
+            if r2 is not None and n2 >= max(5, 1.3 * okn):
+                g2 = apply_rot(raw, r2)
+                rows2, info2 = page_rows(g2, None, transpose=t2, names=not cur["candidates"])      # k is open again
+                ks2 = [len(r["votes"]) for r in rows2 if "votes" in r]
+                k2 = max(set(ks2), key=ks2.count) if ks2 else None
+                ok2 = ks2.count(k2) if ks2 else 0
+                if ok2 > okn and ok2 >= 5 and (k2 == cur["k"] or len([r for r in cur["rows"] if "votes" in r]) < 2 * ok2):
+                    rot, tr, g, rows, info, okn, misses = r2, t2, g2, rows2, info2, ok2, 0
+                    m2 = page_text_meta(_header_text(pt, g))
+                    if m2["ac_no"] and m2["ac_no"] != cur["ac_no"]:
+                        if sum(1 for r in cur["rows"] if "votes" in r) >= 5:
+                            tables.append(cur)
+                            cur = {**m2, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None, "ocr": []}
+                        else:
+                            cur.update(m2)
+                    if cur["k"] != k2:                              # the earlier candidate count came from chance passes
+                        for r in cur["rows"]:
+                            if "votes" in r:
+                                keep = {"page": r.get("page"), "raw": r.get("cells"), "conf": None, "flags": ["checksum"]}
+                                r.clear()
+                                r.update(keep)
+                        cur["summary"] = []
+                        cur["candidates"] = []
+                        cur["k"] = k2
+            else:
+                misses += 1
+        else:
+            misses = 0
         if len(rows) >= 5 and okn < 0.7 * len(rows) and not (fb["pages"] >= 3 and not sum(fb["wins"].values())):
             fb["pages"] += 1                                    # weak page: try other readings, keep the best
             modes = ("local", "thin", "dewarp") if source.startswith(PHOTO_SOURCES) else ("thin",)
@@ -663,7 +713,7 @@ def ocr_pdf(path, max_pages=400, source=""):
                     break
         if cur["k"] is None:
             ks = [len(r["votes"]) for r in rows if "votes" in r]
-            if ks:
+            if ks and (ks.count(max(set(ks), key=ks.count)) >= 4 or pno >= 3):      # a few chance passes must not fix the candidate count
                 cur["k"] = max(set(ks), key=ks.count)
         for r in rows:
             r["page"] = pno
@@ -718,6 +768,8 @@ def _fit_row(vals, k=None, fallbacks=True):
             votes, d = sp
             if not d.get("total"):
                 continue                                        # a station row with no votes at all: not trusted
+            if len(votes) < 3 or sum(1 for x in votes if x) < 2:
+                continue                                        # one candidate = valid = total passes by itself: proves nothing
             return {"ids": ids, "votes": votes, **d}
     return None
 
