@@ -38,7 +38,7 @@ PROJECTS = [
     {
         "name": f"{FAMILY}-tables",
         "title": "Form 20 tables: each file of form20-files parsed (text, Excel) or OCR'd into polling-station rows",
-        "task": "tabulate6",                   # new name = running jobs fetch the current code (runner refetch rule)
+        "task": "tabulate7",                   # new name = running jobs fetch the current code (runner refetch rule)
         "target": "bucket",                    # reads only the family's bucket, never the CEO sites
         "env": {"FILES_PROJECT": f"{FAMILY}-files", "ALLOW_OCR": "1", "DUMP_CROPS": "1"},
         "threads": 1, "max_workers": 16,

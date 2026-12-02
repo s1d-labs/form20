@@ -567,6 +567,8 @@ def choose_layout(raw):
                 best, pick = n, (rot, tr)
         if best >= 8 and rot == 0:                              # the page as rendered already reads well
             break
+    if best < 3:                                                # a chance pass or two decides nothing
+        return (None, False)
     return pick
 
 
