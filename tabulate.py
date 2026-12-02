@@ -30,7 +30,7 @@ def text_ok(tables):
     return rows >= 3 and rows >= 4 * bad
 
 
-def tabulate_file(path, ext, allow_ocr=True):
+def tabulate_file(path, ext, allow_ocr=True, source=""):
     """-> (method, tables, note)"""
     if ext in ("xls", "xlsx") or open(path, "rb").read(2) == b"PK":
         return "xls", f20parse.parse_xls(path), None
@@ -46,7 +46,7 @@ def tabulate_file(path, ext, allow_ocr=True):
     if not allow_ocr:
         return "needs_ocr", [], note
     import f20ocr                                                # heavy imports only when needed
-    return "ocr", f20ocr.ocr_pdf(path), note
+    return "ocr", f20ocr.ocr_pdf(path, source=source), note
 
 
 def export_samples(hub, key):
@@ -121,7 +121,7 @@ def main():
                         raise RuntimeError("bucket download failed 6 times")
                     r.raise_for_status()
                     open(f, "wb").write(r.content)
-                    method, tables, note = tabulate_file(f, meta["ext"], allow_ocr)
+                    method, tables, note = tabulate_file(f, meta["ext"], allow_ocr, meta.get("source") or "")
             except Exception as e:                               # noqa: BLE001
                 hub.failure("tabulate", item["key"], f"{type(e).__name__}: {e}"[:300])
                 hub.complete([item["key"]], "failed", error=f"{type(e).__name__}: {e}"[:200])

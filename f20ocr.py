@@ -604,7 +604,10 @@ def choose_layout(raw):
     return pick
 
 
-def ocr_pdf(path, max_pages=400):
+PHOTO_SOURCES = ("rj-", "sk-", "mp-ae")           # photographed (curved) sheets: worth the costly fallbacks
+
+
+def ocr_pdf(path, max_pages=400, source=""):
     """Scanned Form 20 PDF -> AC tables (same shape as f20parse.parse_pdf_text). AC number per page from a header OCR."""
     import pytesseract as pt
     from f20parse import page_text_meta
@@ -635,7 +638,8 @@ def ocr_pdf(path, max_pages=400):
         okn = sum(1 for r in rows if "votes" in r)
         if len(rows) >= 5 and okn < 0.7 * len(rows) and not (fb["pages"] >= 3 and not sum(fb["wins"].values())):
             fb["pages"] += 1                                    # weak page: try other readings, keep the best
-            for mode in sorted(("local", "thin", "dewarp"), key=lambda m: -fb["wins"][m]):
+            modes = ("local", "thin", "dewarp") if source.startswith(PHOTO_SOURCES) else ("thin",)
+            for mode in sorted(modes, key=lambda m: -fb["wins"][m]):
                 try:
                     if mode == "local":
                         r2, i2 = page_rows(g, cur["k"], local=True)
