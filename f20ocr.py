@@ -388,7 +388,7 @@ def column_shifts(hor, cols, ys, max_shift, ref_col=None):
     return out
 
 
-def page_rows(g, k=None, transpose=False, local=False, vthr=0.25):
+def page_rows(g, k=None, transpose=False, local=False, vthr=0.25, names=False):
     """Upright grey page -> (rows, info). Grid cells read by the CRNN; rows checked with the Form 20 checksums.
     transpose=True: polling stations run as columns, candidates as rows (Haryana LS 2024 layout)."""
     g, ang = deskew(g)
@@ -444,7 +444,7 @@ def page_rows(g, k=None, transpose=False, local=False, vthr=0.25):
             keep.append(c)
     info["cols"] = len(cols)
     info["num_cols"] = len(keep)
-    info["header_names"] = [] if transpose else header_names(g, ys, bands, [cols[c] for c in keep])
+    info["header_names"] = header_names(g, ys, bands, [cols[c] for c in keep]) if names and not transpose else []
     rows = []
     for r, (y0, y1) in enumerate(bands):
         cells = [grid_txt[r][c] for c in keep]
@@ -610,9 +610,13 @@ def ocr_pdf(path, max_pages=400):
     tables, cur = [], None
     rot = None
     tr = False
+    tries = 0
+    import collections
+    fb = {"pages": 0, "wins": collections.Counter()}           # fallbacks that never win on this file stop being tried
     for pno in range(1, min(n_pages(path), max_pages) + 1):
         raw = render(path, pno, dpi=DPI)
-        if rot is None:                                         # layout: the rotation and reading that check out best
+        if rot is None and tries < 2:                           # layout: the rotation and reading that check out best
+            tries += 1
             rot, tr = choose_layout(raw)
         g = apply_rot(raw, rot or 0)
         hdr = g[: g.shape[0] // 4]
@@ -625,10 +629,11 @@ def ocr_pdf(path, max_pages=400):
             if cur:
                 tables.append(cur)
             cur = {**meta, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None, "ocr": []}
-        rows, info = page_rows(g, cur["k"], transpose=tr)
+        rows, info = page_rows(g, cur["k"], transpose=tr, names=not cur["candidates"])
         okn = sum(1 for r in rows if "votes" in r)
-        if len(rows) >= 5 and okn < 0.7 * len(rows):                # weak page: try other readings, keep the best
-            for mode in ("local", "thin", "dewarp"):
+        if len(rows) >= 5 and okn < 0.7 * len(rows) and not (fb["pages"] >= 3 and not sum(fb["wins"].values())):
+            fb["pages"] += 1                                    # weak page: try other readings, keep the best
+            for mode in sorted(("local", "thin", "dewarp"), key=lambda m: -fb["wins"][m]):
                 try:
                     if mode == "local":
                         r2, i2 = page_rows(g, cur["k"], local=True)
@@ -644,6 +649,7 @@ def ocr_pdf(path, max_pages=400):
                 n2 = sum(1 for r in r2 if "votes" in r)
                 if n2 > okn:
                     rows, info, okn = r2, {**i2, "mode": mode}, n2
+                    fb["wins"][mode] += 1
                     if tr and n2 >= 5:                          # a straight reading beats the transposed guess: keep it
                         tr = False
                 if okn >= 0.9 * len(rows):
