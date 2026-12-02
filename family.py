@@ -41,7 +41,7 @@ PROJECTS = [
         "task": "tabulate8",                   # new name = running jobs fetch the current code (runner refetch rule)
         "target": "bucket",                    # reads only the family's bucket, never the CEO sites
         "env": {"FILES_PROJECT": f"{FAMILY}-files", "ALLOW_OCR": "1", "DUMP_CROPS": "1"},
-        "threads": 1, "max_workers": 16,
+        "threads": 1, "max_workers": 16, "pool": False,     # OCR runs on the Vast box; GitHub runners keep collecting
         "unit_label": "file", "record_label": "AC table",
         "items": [],                           # seeded from form20-files records (plan_tables.py)
     },
