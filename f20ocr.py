@@ -6,6 +6,7 @@ re-read cell by cell with other preprocessing; rows that still fail are kept wit
 """
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -104,11 +105,11 @@ def upright(g):
     return g
 
 
-def grid(g):
+def grid(g, vthr=0.25):
     b = binarize(g)
     hor, ver = line_masks(b)
     ys = peaks(hor.sum(1), 0.35, 4)
-    xs = peaks(ver.sum(0), 0.25, 4)
+    xs = peaks(ver.sum(0), vthr, 4)
     return b, hor, ver, ys, xs
 
 
@@ -357,11 +358,11 @@ def column_shifts(hor, cols, ys, max_shift, ref_col=None):
     return out
 
 
-def page_rows(g, k=None, transpose=False, local=False):
+def page_rows(g, k=None, transpose=False, local=False, vthr=0.25):
     """Upright grey page -> (rows, info). Grid cells read by the CRNN; rows checked with the Form 20 checksums.
     transpose=True: polling stations run as columns, candidates as rows (Haryana LS 2024 layout)."""
     g, ang = deskew(g)
-    b, hor, ver, ys, xs = grid(g)
+    b, hor, ver, ys, xs = grid(g, vthr)
     info = {"h_lines": len(ys), "v_lines": len(xs), "skew": round(ang, 2)}
     if len(xs) < 6 or len(ys) < 4:
         return [], {**info, "error": "no grid"}
@@ -395,10 +396,13 @@ def page_rows(g, k=None, transpose=False, local=False):
                 where.append((r, c))
     reads = read_cells(crops)
     grid_txt = [[("", 1.0, [])] * len(cols) for _ in bands]
-    for (r, c), rd in zip(where, reads):
+    grid_img = [[None] * len(cols) for _ in bands]
+    for (r, c), rd, cr in zip(where, reads, crops):
         grid_txt[r][c] = rd
+        grid_img[r][c] = cr
     if transpose:                                               # columns become rows
         grid_txt = [list(x) for x in zip(*grid_txt)]
+        grid_img = [list(x) for x in zip(*grid_img)]
         bands, cols = [(x0, x1) for x0, x1 in cols], [(y0, y1) for y0, y1 in bands]
         tall = set()
     # numeric columns: most non-empty cells read as confident numbers
@@ -435,6 +439,7 @@ def page_rows(g, k=None, transpose=False, local=False):
             if row is not None:
                 row["flags"] = ["alt_read"]
                 row["y"] = y0
+                add_samples(row, [grid_img[r][c] for c in keep])
                 rows.append(row)
                 continue
             fixed = fix_one(vals, k)
@@ -451,8 +456,27 @@ def page_rows(g, k=None, transpose=False, local=False):
             continue
         row["y"] = y0
         row["min_conf"] = round(min(c for t, c, _ in cells if t), 3) if any(t for t, _, _ in cells) else None
+        if r not in tall:
+            row["cells"] = vals
+            add_samples(row, [grid_img[r][c] for c in keep])
         rows.append(row)
     return rows, info
+
+
+SAMPLES = []                 # (png bytes, label) of cells in rows that pass both checksums; tabulate exports them when asked
+
+
+def add_samples(row, imgs):
+    """Training data from verified rows: each non-empty cell with the value the checksums accepted."""
+    import os
+    vals = row.pop("cells", None) or []
+    if os.environ.get("DUMP_CROPS") != "1" or len(SAMPLES) > 4000:
+        return
+    for im, v in zip(imgs, vals):
+        if im is not None and v and re.fullmatch(r"\d{1,7}", v):
+            ok, buf = cv2.imencode(".png", im)
+            if ok:
+                SAMPLES.append((buf.tobytes(), v))
 
 
 def header_names(g, ys, bands, cols):
@@ -489,6 +513,7 @@ def repair(cells, k=None, max_try=4000, pairs=True):
             r = fit_row(v, k)
             if r:
                 r["alt_cells"] = [i]
+                r["cells"] = v
                 return r
     if not pairs:
         return None
@@ -506,8 +531,24 @@ def repair(cells, k=None, max_try=4000, pairs=True):
                     r = fit_row(v, k)
                     if r:
                         r["alt_cells"] = [i, j]
+                        r["cells"] = v
                         return r
     return None
+
+
+def dewarp(g):
+    """Photographed (curved) page -> flattened page (page-dewarp: text lines fitted to a smooth surface), or None."""
+    import shutil
+    exe = shutil.which("page-dewarp") or str(Path(sys.executable).parent / "page-dewarp")
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "p.png"
+        cv2.imwrite(str(src), g)
+        r = subprocess.run([exe, "-nb", "1", "-x", "0", "-y", "0", "-z", "1.6", "-o", d, str(src)],
+                           capture_output=True, text=True, timeout=300, cwd=d)
+        out = Path(d) / "p_thresh.png"
+        if r.returncode or not out.exists():
+            return None
+        return cv2.imread(str(out), cv2.IMREAD_GRAYSCALE)
 
 
 def choose_layout(raw):
@@ -554,10 +595,25 @@ def ocr_pdf(path, max_pages=400):
             cur = {**meta, "candidates": [], "rows": [], "summary": [], "pages": [], "bad_lines": 0, "k": None, "ocr": []}
         rows, info = page_rows(g, cur["k"], transpose=tr)
         okn = sum(1 for r in rows if "votes" in r)
-        if not tr and len(rows) >= 5 and okn < 0.7 * len(rows):     # curved / photographed page: rows follow the page
-            rows2, info2 = page_rows(g, cur["k"], transpose=False, local=True)
-            if sum(1 for r in rows2 if "votes" in r) > okn:
-                rows, info = rows2, {**info2, "mode": "local"}
+        if not tr and len(rows) >= 5 and okn < 0.7 * len(rows):     # weak page: try other readings, keep the best
+            for mode in ("local", "thin", "dewarp"):
+                try:
+                    if mode == "local":
+                        r2, i2 = page_rows(g, cur["k"], local=True)
+                    elif mode == "thin":
+                        r2, i2 = page_rows(g, cur["k"], vthr=0.15)
+                    else:
+                        dw = dewarp(g)
+                        if dw is None:
+                            continue
+                        r2, i2 = page_rows(dw, cur["k"], vthr=0.15)
+                except Exception:                                   # noqa: BLE001
+                    continue
+                n2 = sum(1 for r in r2 if "votes" in r)
+                if n2 > okn:
+                    rows, info, okn = r2, {**i2, "mode": mode}, n2
+                if okn >= 0.9 * len(rows):
+                    break
         if cur["k"] is None:
             ks = [len(r["votes"]) for r in rows if "votes" in r]
             if ks:

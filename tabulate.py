@@ -49,6 +49,34 @@ def tabulate_file(path, ext, allow_ocr=True):
     return "ocr", f20ocr.ocr_pdf(path), note
 
 
+def export_samples(hub, key):
+    """Cells of checksum-verified OCR rows, as training data for the next reader: one tar per file in the bucket."""
+    import io
+    import random
+    import tarfile
+    import f20ocr
+    smp = f20ocr.SAMPLES[:]
+    f20ocr.SAMPLES.clear()
+    if not smp:
+        return
+    random.Random(key).shuffle(smp)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        labels = []
+        for j, (png, v) in enumerate(smp[:1500]):
+            name = f"{j}.png"
+            ti = tarfile.TarInfo(name)
+            ti.size = len(png)
+            tf.addfile(ti, io.BytesIO(png))
+            labels.append(json.dumps({"img": name, "text": v}))
+        data = ("\n".join(labels) + "\n").encode()
+        ti = tarfile.TarInfo("labels.jsonl")
+        ti.size = len(data)
+        tf.addfile(ti, io.BytesIO(data))
+    hub.upload_many([(f"crops/{key.replace('/', '__')}.tar", buf.getvalue(), "application/x-tar")])
+    hub.metric("crop_samples", min(len(smp), 1500))
+
+
 def table_record(meta, method, i, t):
     q = f20parse.quality(t)
     return {k: meta.get(k) for k in ("source", "state", "election", "part", "url", "text", "row", "path")} | {
@@ -98,6 +126,8 @@ def main():
                 continue
             for i, t in enumerate(tables):
                 hub.record(f"{item['key']}#{i}", table_record(meta, method, i, t))
+            if method == "ocr" and os.environ.get("DUMP_CROPS") == "1":
+                export_samples(hub, item["key"])
             hub.metric(f"method_{method}")
             hub.metric("rows", sum(len(t["rows"]) for t in tables))
             hub.metric("t_file_s", time.time() - t0)
