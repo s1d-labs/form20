@@ -137,6 +137,12 @@ SOURCES = [
       follow=[{"href": r"form-?20|from-20|format-20|draft-20|result|election", "text": r"form[\s-]*20|result|परिणाम|lok\s*sabha|2024",
                "optional": True}],
       file_re=r"s3waas\.gov\.in/.*\.pdf", include=UP_AC, exclude=r"expenditure|affidavit|व्यय|शपथ|nomination"),
+    # districts whose pages list "Khair – 71", "343 Atrauliya", "43 Siwalkhas" (UP_AC wants "71 - Khair"): found 3 Dec 2026
+    S("up-ls2024-b", "Uttar Pradesh", "LS2024", "links",
+      pages=[u for u in UP_LS2024_DISTRICT_PAGES if re.search(r"//(aligarh|amroha|azamgarh|ballia|banda|basti|bijnor|ghaziabad|hamirpur|jhansi|kannauj|"
+             r"kanpurdehat|maharajganj|meerut|mirzapur|sknagar|sonbhadra|unnao)\.nic\.in", u)],
+      file_re=r"s3waas\.gov\.in/.*/uploads/(2024/(0[6-9]|1[0-2])|2025/\d\d)/.*\.pdf", include=r"(?<!\d)\d{1,3}(?!\d)|form[\s-]*s?\s*20|प्रारूप[\s-]*20",
+      exclude=r"expenditure|affidavit|व्यय|शपथ|nomination|ganga|calendar|tender|census|transfer|holiday|form[\s-]*(9|10|11|11a|11b)\b|\bparty\b|independent|minutes|press release"),
     S("up-ls2024-pdfs", "Uttar Pradesh", "LS2024", "urls", urls=UP_LS2024_DIRECT_PDFS),   # districts whose CEO link is a PDF
     S("up-ae2022", "Uttar Pradesh", "AE2022", "custom", fn="up_ae", year="2022"),
     # --- West Bengal
