@@ -143,6 +143,9 @@ SOURCES = [
              r"kanpurdehat|maharajganj|meerut|mirzapur|sknagar|sonbhadra|unnao)\.nic\.in", u)],
       file_re=r"s3waas\.gov\.in/.*/uploads/(2024/(0[6-9]|1[0-2])|2025/\d\d)/.*\.pdf", include=r"(?<!\d)\d{1,3}(?!\d)|form[\s-]*s?\s*20|प्रारूप[\s-]*20",
       exclude=r"expenditure|affidavit|व्यय|शपथ|nomination|ganga|calendar|tender|census|transfer|holiday|form[\s-]*(9|10|11|11a|11b)\b|\bparty\b|independent|minutes|press release"),
+    # found 3 Dec 2026: link text is the bare AC number (Mumbai Suburban), and two Washim ACs
+    S("mh-ae2024-b", "Maharashtra", "AE2024", "links", pages=['https://mumbaisuburban.gov.in/election-2024/', 'https://washim.gov.in/en/notice/assembly-general-election-2024-form-20-33-risod-constituency/', 'https://washim.gov.in/en/notice/assembly-general-election-2024-form-20-form-20-34-washim-sc-constituency/'],
+      file_re=r"s3waas\.gov\.in/.*/uploads/2024/12/.*\.pdf", include=r"^\s*1[5-7]\d\s*\||Form\s*[-–]?\s*20\s*-\s*3[34]\b"),
     S("up-ls2024-pdfs", "Uttar Pradesh", "LS2024", "urls", urls=UP_LS2024_DIRECT_PDFS),   # districts whose CEO link is a PDF
     S("up-ae2022", "Uttar Pradesh", "AE2022", "custom", fn="up_ae", year="2022"),
     # --- West Bengal
